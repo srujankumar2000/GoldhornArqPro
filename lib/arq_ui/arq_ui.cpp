@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include "app_config.h"
 #include "boot_anim.h"
 #include "pin_config.h"
@@ -52,12 +53,65 @@ constexpr int16_t kScrollThumbH = 44;
 constexpr uint16_t kBufLines = 32;
 
 Arduino_GFX* gFlushGfx = nullptr;
+uint16_t* gCaptureBuf = nullptr;
+
+uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t len) {
+    crc = ~crc;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (-(crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
+bool streamRgb565Frame(Stream& out, const uint16_t* pixels) {
+    constexpr size_t kTotalBytes = static_cast<size_t>(LCD_WIDTH) * static_cast<size_t>(LCD_HEIGHT) * sizeof(uint16_t);
+    const uint8_t* raw = reinterpret_cast<const uint8_t*>(pixels);
+    const uint32_t crc = crc32Update(0, raw, kTotalBytes);
+
+    out.printf("\nARQSHOT %u %u %u\n",
+               static_cast<unsigned>(LCD_WIDTH),
+               static_cast<unsigned>(LCD_HEIGHT),
+               static_cast<unsigned>(kTotalBytes));
+    out.flush();
+
+    size_t sent = 0;
+    uint32_t lastProgressMs = millis();
+    while (sent < kTotalBytes) {
+        const size_t chunk = std::min<size_t>(512, kTotalBytes - sent);
+        const size_t n = out.write(raw + sent, chunk);
+        if (n > 0) {
+            sent += n;
+            lastProgressMs = millis();
+        } else {
+            if (static_cast<uint32_t>(millis() - lastProgressMs) > 5000) {
+                return false;
+            }
+            delay(1);
+        }
+        if ((sent & 0x3FFFU) == 0) {
+            yield();
+        }
+    }
+    out.printf("\nARQSHOT_END %08lX\n", static_cast<unsigned long>(crc));
+    out.flush();
+    return true;
+}
 
 void lvDispFlushCb(lv_disp_drv_t* drv, const lv_area_t* area, lv_color_t* color_p) {
-    if (gFlushGfx) {
-        const uint32_t w = static_cast<uint32_t>(area->x2 - area->x1 + 1);
-        const uint32_t h = static_cast<uint32_t>(area->y2 - area->y1 + 1);
-        gFlushGfx->draw16bitRGBBitmap(area->x1, area->y1, reinterpret_cast<uint16_t*>(color_p), w, h);
+    const uint32_t w = static_cast<uint32_t>(area->x2 - area->x1 + 1);
+    const uint32_t h = static_cast<uint32_t>(area->y2 - area->y1 + 1);
+    const uint16_t* src = reinterpret_cast<const uint16_t*>(color_p);
+    if (gCaptureBuf) {
+        for (uint32_t row = 0; row < h; ++row) {
+            const int32_t dy = area->y1 + static_cast<int32_t>(row);
+            if (dy < 0 || dy >= LCD_HEIGHT) continue;
+            memcpy(gCaptureBuf + (dy * LCD_WIDTH) + area->x1, src + (row * w), w * sizeof(uint16_t));
+        }
+    } else if (gFlushGfx) {
+        gFlushGfx->draw16bitRGBBitmap(area->x1, area->y1, const_cast<uint16_t*>(src), w, h);
     }
     lv_disp_flush_ready(drv);
 }
@@ -917,6 +971,31 @@ void ArqUi::loop(bool dspReady) {
     }
 
     lv_timer_handler();
+}
+
+bool ArqUi::captureScreenshot(Stream& out) {
+    if (bootPlayer_.isActive() && bootPlayer_.frameBuffer() != nullptr) {
+        return streamRgb565Frame(out, bootPlayer_.frameBuffer());
+    }
+
+    if (!scr_) return false;
+
+    constexpr size_t kTotalBytes = static_cast<size_t>(LCD_WIDTH) * static_cast<size_t>(LCD_HEIGHT) * sizeof(uint16_t);
+    uint16_t* fb = static_cast<uint16_t*>(heap_caps_malloc(kTotalBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!fb) {
+        out.println("\nARQSHOT_ERR PSRAM_ALLOC_FAILED");
+        return false;
+    }
+
+    memset(fb, 0, kTotalBytes);
+    gCaptureBuf = fb;
+    lv_obj_invalidate(scr_);
+    lv_refr_now(nullptr);
+    gCaptureBuf = nullptr;
+
+    const bool ok = streamRgb565Frame(out, fb);
+    free(fb);
+    return ok;
 }
 
 }  // namespace goldhorn

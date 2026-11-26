@@ -40,6 +40,7 @@ public:
     void sync(const ControllerState& ctrl, const NetStatusView& net);
     UiTapResult hitTestTap(int16_t x, int16_t y, const ControllerState& ctrl) const;
     void loop(bool dspReady);
+    bool captureScreenshot(Stream& out);
 
 private:
     void buildRoot();

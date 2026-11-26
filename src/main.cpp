@@ -221,12 +221,13 @@ void loop() {
         goldhorn::NetLog::loop();
     }
 
-    // Optional USB Serial commands: 'L'=dump logs, 'C'=clear logs, 'M'=memory telemetry
+    // Optional USB Serial commands: 'L'=dump logs, 'C'=clear logs, 'M'=memory telemetry, 'S'=screenshot
     while (Serial.available() > 0) {
         const char c = static_cast<char>(Serial.read());
         if (c == 'L' || c == 'l') goldhorn::NetLog::dumpToSerial();
         else if (c == 'C' || c == 'c') goldhorn::NetLog::clear();
         else if (c == 'M' || c == 'm') printSystemTelemetry();
+        else if (c == 'S' || c == 's') gUi.captureScreenshot(Serial);
     }
 
     // Start Wi-Fi STA silently after the heavy 1.65s gyro/shockwave/ARQ burst finishes

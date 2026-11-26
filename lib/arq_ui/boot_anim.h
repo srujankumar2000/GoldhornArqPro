@@ -18,6 +18,7 @@ public:
 
     bool isActive() const { return active_; }
     bool introFinished() const { return curFrame_ >= kEqLoopStartFrame; }
+    const uint16_t* frameBuffer() const { return active_ ? frameBuf_ : nullptr; }
 
 private:
     void decodeAndDrawFrame(uint16_t frameIdx, bool eqStripOnly);

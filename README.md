@@ -6,6 +6,23 @@ Standalone, car-safe rotary knob controller running on a **LILYGO T-Encoder Pro*
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/real-device.jpg" width="340" alt="Goldhorn Arq Pro running on LILYGO T-Encoder Pro" /><br/>
+  <sub><i>Running on a LILYGO T-Encoder Pro (390×390 circular AMOLED)</i></sub>
+</p>
+
+*Direct 390×390 framebuffer captures over USB-C:*
+
+| Boot Screen | Master Volume | Double-Tap Mute |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/boot.png" width="220" alt="Sonic Reactor Boot Screen" /> | <img src="docs/screenshots/master-volume.png" width="220" alt="Master Volume" /> | <img src="docs/screenshots/mute.png" width="220" alt="Muted Master Volume" /> |
+| **Subwoofer** | **Settings** | **DSP Presets** |
+| <img src="docs/screenshots/subwoofer-volume.png" width="220" alt="Subwoofer Volume" /> | <img src="docs/screenshots/settings.png" width="220" alt="Settings Menu" /> | <img src="docs/screenshots/presets.png" width="220" alt="DSP Presets" /> |
+
+---
+
 ## Features
 - **390×390 Pitch-Black Motorsport UI (LVGL 8.4):**
   - 5-second **Sonic Reactor** lossless 16-bit RGB565 RLE boot animation transitioning cleanly to **Master Volume**.
@@ -42,8 +59,11 @@ lib/
 src/
   main.cpp              # Main loop wiring HAL, state machine, UI, Wi-Fi & portal
 test/                   # Native macOS Unity test suites (pio test -e native)
+tools/
+  capture_screenshot.py # Zero-dependency USB-C 390x390 PNG screenshot capture tool
 docs/
   goldhorn-protocol.md  # Authoritative protocol & UX specification
+  screenshots/          # On-device 390x390 AMOLED UI captures
 ```
 
 ---
@@ -67,7 +87,11 @@ pio test -e native
 pio run -t upload
 pio device monitor
 ```
-- USB Serial debug shortcuts: send **`M`** for live RAM/PSRAM/LVGL memory telemetry, **`L`** to dump stored LittleFS logs, **`C`** to clear logs.
+- USB Serial debug shortcuts: send **`M`** for live RAM/PSRAM/LVGL memory telemetry, **`L`** to dump stored LittleFS logs, **`C`** to clear logs, **`S`** to stream a raw 390×390 RGB565 screenshot.
+- Capture a crisp round PNG over USB-C:
+  ```bash
+  python3 tools/capture_screenshot.py screenshot.png
+  ```
 - *(Tip: `IO0` is both the knob push-button and ESP32-S3 `BOOT` pin. If upload ever stalls, hold the knob pressed while plugging in USB-C.)*
 - *(Desk testing note: 8 placeholder presets are seeded at boot when offline so you can test the UI without the car DSP; they are overwritten automatically once the Goldhorn P2 DSPA Pro connects.)*
 

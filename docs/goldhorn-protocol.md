@@ -60,43 +60,62 @@ dsp_max_sb_vol=30:
 dsp_min_sb_vol=0:
 ```
 
-### 1.3 Initial Sync Sequence on Boot / Reconnect
-1. Connect Wi-Fi STA to Goldhorn AP (`192.168.8.1`).
-2. Open `:6600` (MPD command + idle listener): read `OK MPD ...` banner → send `status\n` → parse `volume` & `mute`.
-3. Open `:3331` (DSP command + idle listener):
-   - Send `g read=idle:\n` → parse initial `dspmode`, `dsp_sb_vol`, `dsp_min_sb_vol`, `dsp_max_sb_vol`.
-   - Send `H read=DSPmode:\n` → parse which preset slots (`0..7`) are populated (`1`/`2`) and active (`2`).
-   - Send `SET read=DSP_MODE_NAME_LIST:\n` → parse live preset names for display.
-4. Keep heartbeats (`o  heartbeat=1:\n`) and idle listeners running non-blockingly; ignore intermediate `use_dsp_sb_vol=0:` while `dspswitchmode=1:` is active during a preset switch, then sync fresh values once `dspswitchmode=0:`.
+### 1.3 Initial Sync, Socket Architecture & Reliability
+
+1. **Deferred Boot Wi-Fi Start:** Wi-Fi STA initialization (`WiFi.setSleep(false)`, `WiFi.setAutoReconnect(true)`) starts `1.65 s` after boot so the initial Sonic Reactor RLE intro burst runs without radio/flash contention. Reconnect kicks run every `20 s`, with repeated identical disconnect reasons deduplicated in logs every `30 s`.
+2. **Four Persistent Non-Blocking TCP Sockets** (`TCP_NODELAY`, `350 ms` connect timeout, max 1 missing socket connected per `2 s` retry tick):
+   - **MPD Command (`:6600`):** Consumes `OK MPD ...` banner → sends `status\n` → sends `setvol` commands and `15 s` `ping\n` keep-alives (preventing MPD's 60 s idle disconnect).
+   - **MPD Idle (`:6600`):** Consumes banner → arms `idle\n` → on `changed: mixer` triggers `status\n` on the command socket and re-arms `idle\n`. Cycles `noidle\n` → `OK` → `idle\n` every `40 s` with a `5 s` watchdog reconnect.
+   - **DSP Command (`:3331`):** Sends `H read=DSPmode:\n` and `SET read=DSP_MODE_NAME_LIST:\n` on connect → sends `SET DSP_SB_VOLUME` / `G setDSPmode` commands and `1 Hz` `o  heartbeat=1:\n` keep-alives.
+   - **DSP Idle (`:3331`):** Sends `g read=idle:\n` to receive initial `dspmode`, `dsp_sb_vol`, `dsp_min_sb_vol`, `dsp_max_sb_vol` and subsequent pushes; waits `200 ms` quiet after each push burst before re-arming `g read=idle:\n`.
+3. **State Isolation & Coalescing:**
+   - MPD updates (`onMpdUpdated`) and DSP updates (`onDspUpdated`) are strictly separated so `:3331` pushes never overwrite live Master Volume.
+   - Rotary adjustments coalesce at `60 ms` with a `280 ms` echo-guard window so stale echoes never fight active knob twists.
+   - During a preset switch (`dspswitchmode=1:`), transient `use_dsp_sb_vol=0:` / `dsp_sb_vol=0:` lines are ignored; once `dspswitchmode=0:` arrives, the client refreshes MPD `status\n` and DSP preset maps/names.
+   - Parser clamps `dsp_min_sb_vol` / `dsp_max_sb_vol` to `-60..100` (enforcing `subMin < subMax`).
 
 ---
 
-## 2. LILYGO T-Encoder Pro UX & Interaction Design
+## 2. LILYGO T-Encoder Pro UX & Interaction Design (`v0.2.0`)
 
 ### 2.1 Screens & Physical + Touch Controls
 
 | Screen | How to Enter | Rotary Knob Turn | Physical Knob Press (`IO0`) | Touchscreen Interaction |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. Master Volume** *(Default / Idle)* | Boot default, or after selecting a preset / idle auto-return | Adjusts **Master Volume** (`1–100`) immediately (`setvol`) | Moves to **Subwoofer Volume** screen | **Double-tap** anywhere on dial → **Mute / Unmute** *(stores previous volume & sets `setvol 0` or mute command; restores exact previous volume on unmute)*. Small Settings icon (or swipe down) opens **Settings**. |
-| **2. Subwoofer Volume** | Single press from Master Volume | Adjusts **Subwoofer Volume** (`0–30`) immediately (`SET DSP_SB_VOLUME=X:`) | Moves to **Presets** screen | **Double-tap** → Mute / Unmute |
-| **3. Presets** | Single press from Subwoofer Volume | Scrolls through populated presets (`1`/`2` in `DSPmode`), highlighting focused item (active preset clearly badged) | Selects & activates highlighted preset (`G setDSPmode=<idx>:`) and returns to Master Volume | **Swipe** vertically to scroll preset list; **tap** any preset to select & activate it |
-| **4. Settings** | Tap Settings icon (or long-press knob / swipe down from Volume) | Scrolls settings / adjusts selected setting value | Enters / toggles / confirms setting | Tap/swipe settings items directly; **Back** returns to Master Volume |
+| **0. Boot Animation** *(Sonic Reactor)* | Power-on / Reboot (runs for **5 seconds**, then transitions to Master Volume) | Ignored | **Short press:** Ignored.<br>**Long press (`600 ms`):** Stops animation and opens **Settings**. | Disabled (I²C polling skipped) |
+| **1. Master Volume** *(Default / Idle)* | After 5 s boot animation, or auto-return from Sub / Presets, or `Back` / Long-press from Settings | Adjusts **Master Volume** (`1–100%`) with automotive velocity scaling (`1×` slow, `2×` `<110 ms`, `3×` `<45 ms`), coalesced at `60 ms` (`setvol`). Turning while muted unmutes from `preMuteVolume`. | **Short press:** Toggles to **Subwoofer**.<br>**Long press:** Opens **Settings**. | **Double-tap** anywhere → **Mute / Unmute** (`setvol 0` / restores exact previous volume).<br>**Swipe down** or **tap `ARQ [PRO]`** → Opens **Settings**. |
+| **2. Subwoofer** | Short press from Master Volume | Adjusts raw DSP subwoofer level (`subMin..subMax`, typically `0–30`, sent via `SET DSP_SB_VOLUME=X:` coalesced at `60 ms`), displayed as **`0–100%`**. | **Short press:** Toggles back to **Master Volume**.<br>**Long press:** Opens **Settings**. | **Swipe down** or **tap `ARQ [PRO]`** → Opens **Settings**.<br>*(Double-tap mute is Master Volume only.)* |
+| **3. Settings** | Long-press knob, swipe down, or tap `ARQ [PRO]` from Master / Subwoofer | Scrolls Settings rows (`Presets` through `Back`) | **Short press:** Enters sub-screen (`Presets`, `Wifi Setup`), cycles option (`Buzzer`, `Bright`, `AutoDim`, `Return`), executes `Reboot`, or exits (`Back`).<br>**Long press:** Returns to **Master Volume**. | **Disabled** (I²C polling skipped — strictly rotary + press for car safety) |
+| **4. Presets** | Select **`Presets`** inside **Settings** | Scrolls populated presets (`01`–`08`, slots marked `1`/`2` in `DSPmode`) plus a bottom **`← Back`** row | **Short press:** On a preset, sends `G setDSPmode=<idx>:` and **stays on Presets** updating the active `✓` checkmark in place; on `← Back`, returns to **Settings**.<br>**Long press:** Returns to **Settings**. | **Disabled** (I²C polling skipped — strictly rotary + press for car safety) |
+| **5. Wi-Fi Setup (QR Portal)** | Select **`Wifi Setup`** inside **Settings** | Ignored | **Short press:** Stops portal and returns to **Settings**.<br>**Long press:** Stops portal and returns to **Master Volume**. | **Disabled** (auto-dim also paused while QR is displayed) |
 
-### 2.2 Settings Screen Options (Persisted in ESP32 NVS `Preferences`)
+> **Desk Testing Behavior:** At boot, `src/main.cpp` seeds 8 placeholder presets (`01 Daily Drive` … `08 Studio Flat`) and locally applies preset selection when offline so all UI flows can be exercised on a desk without the DSP powered on. As soon as the real Goldhorn P2 DSPA Pro connects, live preset slots and names overwrite the placeholders automatically.
 
-User can configure all display and feedback preferences right on the device:
-1. **Buzzer Feedback:** `Off` / `Mode Switch` / `All Clicks` *(uses onboard buzzer on `IO17`)*
-2. **Brightness:** `Low` / `Medium` / `High` *(or stepped % slider for AMOLED)*
-3. **Auto-Dim After Idle:** `Off` / `10s` / `30s` / `60s` *(dims AMOLED cleanly for night driving; wakes instantly on any knob turn, press, or touch)*
-4. **Auto-Return to Volume:** `Off` / `5s` / `10s` *(returns from Sub / Presets back to Master Volume after inactivity)*
-5. **Volume Step Size:** `1` / `2` *(steps per rotary detent)*
-6. **Wi-Fi Setup & Debug Logs (iPhone QR Captive Portal):** Launches temporary local AP `Goldhorn-Arq-Setup` (`192.168.4.1`) and displays a scannable QR code (`WIFI:T:nopass;S:Goldhorn-Arq-Setup;;`) right on the AMOLED. Scanning with iPhone Camera auto-joins and pops up a captive web page listing nearby `GH-*` Goldhorn APs so SSID, password, and DSP IP can be updated in NVS with zero on-screen keyboard. Also includes a **View / Copy / Download Wi-Fi Debug Logs** page (`/logs`) reading persistent LittleFS logs (`/wifi.log` + `/wifi.prev.log`) capturing Wi-Fi disconnect reasons, RSSI, TCP `:6600`/`:3331` socket events, and DSP protocol traffic across ignition cycles.
-7. **Device Info (Read-Only):** Wi-Fi status, Goldhorn IP (`192.168.8.1`), RSSI signal strength, active firmware version
+### 2.2 Settings Screen Options (Persisted in ESP32 NVS Namespace `"arq_pro"`)
 
-### 2.3 Visual Design Notes (390 × 390 Round AMOLED)
-- True black `#000000` background for zero glare in a dark car cabin.
-- Distinct accent colors per screen so a split-second glance confirms the active mode:
-  - **Master Volume:** Electric Cyan / White arc + huge tabular numeral (`1–100`), red `MUTED` badge when muted, subtle footer showing active Preset name & Sub level.
-  - **Subwoofer Volume:** Warm Amber / Orange arc + large `SUB` label & `0–30` numeral.
-  - **Presets:** High-contrast scrollable vertical list with active preset highlighted (green dot/border) and knob-focused item framed cleanly.
-  - **Connecting / Disconnected:** Clean subtle reconnecting ring (never blocks knob/settings access).
+Settings appear in the exact order below; configurable values persist in ESP32 NVS `Preferences`:
+
+1. **`Presets`** (`<Active Preset Name> >`) — Opens `/// PRESETS` sub-screen.
+2. **`Buzzer`** (`Off` | `Mode` | `All`, default **`Mode`**) — Controls onboard piezo buzzer (`IO17`): `Off` (silent), `Mode` (button presses & mute), `All` (adds rotary click ticks).
+3. **`Bright`** (`Low` `65` | `Med` `155` | `High` `255`, default **`Med`**) — Smooth-ramped AMOLED brightness via QSPI register `0x51`.
+4. **`AutoDim`** (`5s` | `10s` | `15s`, default **`15s`**) — Smoothly dims AMOLED to brightness `28` after inactivity; wakes immediately on any knob turn, press, or touch (paused on `Wifi Setup`).
+5. **`Return`** (`5s` | `10s`, default **`5s`**) — Auto-returns from **Subwoofer** or **Presets** back to **Master Volume** after inactivity.
+6. **`Wifi Setup`** (`QR >`) — Stops STA client and launches open local AP `Goldhorn-Arq-Setup` (`192.168.4.1`) with wildcard DNS captive portal and scannable QR code (`WIFI:T:nopass;S:Goldhorn-Arq-Setup;;`):
+   - Lists nearby 2.4 GHz APs with `GH-*` Goldhorn networks pinned first for 1-tap selection (XSS-safe `data-ssid` binding).
+   - Saves SSID (1–32 printable chars), password (≤63 printable chars; never echoed in HTML, blank preserves saved password), and strict IPv4 DSP IP to NVS, then reconnects STA automatically.
+   - Includes a streamed **Wi-Fi Debug Logs** page (`/logs`, raw download `/logs.txt`, clear `/logs/clear`) backed by LittleFS ring-buffer logs (`/wifi.log` + `/wifi.prev.log`, 48 KB × 2) with security headers (`Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`).
+7. **`Wifi Info`** (`Searching` / `Connected`, read-only) — Shows live Goldhorn link state (`Connected` in emerald `#00E676` once Wi-Fi + `:6600` + `:3331` are ready).
+8. **`Reboot`** — Flushes LittleFS logs and performs a clean `ESP.restart()`.
+9. **`Back`** — Returns to **Master Volume**.
+
+### 2.3 Visual Design Notes (390 × 390 Round AMOLED — Motorsport Red & Carbon)
+
+- **Canvas & Bezel:** True pitch-black `#000000` background for zero night-driving glare, framed by a subtle `386×386` `2 px` dark metallic edge ring (`#24272D`).
+- **Gauge Geometry:** `350×350` smooth rounded `12 px` arc spanning `276°` (`132° → 48°`) over a `#202226` track with a `5 px` crisp white radial tick-bar needle, driven by a 60 fps spring damper (`390×32 × 2` internal DMA SRAM buffers at `80 MHz` QSPI).
+- **Branding & Typography:** Exact `GOLDHORN` wordmark at top, flanked mode label (`— MASTER VOLUME —` / `— SUBWOOFER —`), `110 px` custom **Eurostile Black Italic** white percentage numerals (`0–100%`), and bottom `ARQ [PRO]` logo nestled symmetrically between the `276°` arc tips.
+- **Screen Accents:**
+  - **Master Volume:** Racing Red (`#FF141E`) arc & flanking dashes. Double-tap mute replaces `0%` with a bold red motorsport-italic **`MUTE`** graphic.
+  - **Subwoofer:** Refined, car-safe cockpit cyan (`#00A8C6`) arc & flanking dashes, displaying `0–100%`.
+  - **Presets (`/// PRESETS`):** Dark carbon cards (`#13151A → #1B1E25`) with solid Racing Red focus bar (`#FF141E → #CC0D16`), `01`–`08` slot indices, active `✓` checkmark, bottom `← Back` row, up/down scroll chevrons, and right-side red scrollbar.
+  - **Settings (`/// SETTINGS`):** Dark carbon pill rows with deep crimson horizontal glow (`#48070D → #1A0507`) + `2 px` Racing Red border on the focused item, icons, right-aligned values, scroll chevrons, and right-side red scrollbar.
+  - **Preset Switching Overlay:** `376×376` Racing Red orbital spinner active while `dspswitchmode=1`.

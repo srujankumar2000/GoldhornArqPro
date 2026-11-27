@@ -12,9 +12,9 @@
 #define LV_COLOR_MIX_ROUND_OFS 128
 #define LV_COLOR_CHROMA_KEY lv_color_hex(0x00ff00)
 
-/* Memory settings: sized to 48 KB internal DRAM (saves 48 KB DRAM vs 96 KB with >2x headroom!) */
+/* Memory settings: sized to 80 KB internal DRAM (plenty of headroom for Player + Settings + BT + QR) */
 #define LV_MEM_CUSTOM 0
-#define LV_MEM_SIZE (48U * 1024U)
+#define LV_MEM_SIZE (80U * 1024U)
 #define LV_MEM_ADR 0
 #define LV_MEM_BUF_MAX_NUM 16
 
@@ -35,7 +35,7 @@
 #define LV_LAYER_SIMPLE_BUF_SIZE (16 * 1024)
 #define LV_IMG_CACHE_DEF_SIZE 0
 #define LV_GRADIENT_MAX_STOPS 2
-#define LV_GRAD_CACHE_DEF_SIZE 0
+#define LV_GRAD_CACHE_DEF_SIZE (4 * 1024)
 #define LV_DITHER_GRADIENT 0
 #define LV_DISP_ROT_MAX_BUF (8 * 1024)
 
@@ -56,9 +56,9 @@
 #define LV_FONT_MONTSERRAT_14 1
 #define LV_FONT_MONTSERRAT_16 1
 #define LV_FONT_MONTSERRAT_18 1
-#define LV_FONT_MONTSERRAT_20 0
-#define LV_FONT_MONTSERRAT_22 0
-#define LV_FONT_MONTSERRAT_24 0
+#define LV_FONT_MONTSERRAT_20 1
+#define LV_FONT_MONTSERRAT_22 1
+#define LV_FONT_MONTSERRAT_24 1
 #define LV_FONT_MONTSERRAT_26 0
 #define LV_FONT_MONTSERRAT_28 0
 #define LV_FONT_MONTSERRAT_30 0
@@ -72,6 +72,7 @@
 #define LV_FONT_MONTSERRAT_46 0
 #define LV_FONT_MONTSERRAT_48 0
 #define LV_FONT_DEFAULT &lv_font_montserrat_16
+#define LV_USE_FONT_COMPRESSED 0
 
 /* Text settings */
 #define LV_TXT_ENC LV_TXT_ENC_UTF8
@@ -110,7 +111,7 @@
 #define LV_USE_MSGBOX     0
 #define LV_USE_SPAN       0
 #define LV_USE_SPINBOX    0
-#define LV_USE_SPINNER    1
+#define LV_USE_SPINNER    0
 #define LV_USE_TABVIEW    0
 #define LV_USE_TILEVIEW   0
 #define LV_USE_WIN        0

@@ -11,7 +11,7 @@ void test_command_formatting() {
     TEST_ASSERT_EQUAL_STRING("setvol 0\n", formatMpdSetVol(-5).c_str());
     TEST_ASSERT_EQUAL_STRING("setvol 85\n", formatMpdSetVol(85).c_str());
     TEST_ASSERT_EQUAL_STRING("setvol 100\n", formatMpdSetVol(150).c_str());
-    TEST_ASSERT_EQUAL_STRING("idle\n", formatMpdIdle().c_str());
+    TEST_ASSERT_EQUAL_STRING("idle mixer\n", formatMpdIdle().c_str());
 
     // Exact two spaces after 'o'
     TEST_ASSERT_EQUAL_STRING("o  heartbeat=1:\n", formatDspHeartbeat().c_str());
@@ -106,6 +106,26 @@ void test_dsp_switch_mode_ignores_intermediate_sub_zero() {
     TEST_ASSERT_EQUAL_INT(28, st.subVolume);
 }
 
+void test_master_step_60_fixed_point_roundtrip() {
+    // Verify EVERY single Goldhorn hardware step 0..60 is an exact fixed point under
+    // Goldhorn's daemon quantization ((mpdVol + 1) * 60) / 100 — zero delayed bounce-back!
+    for (int step = 0; step <= 60; ++step) {
+        const int mpdVol = masterStepToMpdVol(step);
+        TEST_ASSERT_TRUE(mpdVol >= 0 && mpdVol <= 100);
+        TEST_ASSERT_EQUAL_INT(step, mpdVolToMasterStep(mpdVol));
+    }
+    // Spot-check real car-log values: step 39 <-> 65, step 38 <-> 63, step 43 <-> 72, step 45 <-> 75
+    TEST_ASSERT_EQUAL_INT(63, masterStepToMpdVol(38));
+    TEST_ASSERT_EQUAL_INT(65, masterStepToMpdVol(39));
+    TEST_ASSERT_EQUAL_INT(72, masterStepToMpdVol(43));
+    TEST_ASSERT_EQUAL_INT(75, masterStepToMpdVol(45));
+    // Verify Goldhorn's observed snap-ups map to the right hardware step
+    TEST_ASSERT_EQUAL_INT(39, mpdVolToMasterStep(64));
+    TEST_ASSERT_EQUAL_INT(39, mpdVolToMasterStep(65));
+    TEST_ASSERT_EQUAL_INT(43, mpdVolToMasterStep(71));
+    TEST_ASSERT_EQUAL_INT(43, mpdVolToMasterStep(72));
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -114,5 +134,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_mpd_parsing);
     RUN_TEST(test_dsp_preset_map_and_names);
     RUN_TEST(test_dsp_switch_mode_ignores_intermediate_sub_zero);
+    RUN_TEST(test_master_step_60_fixed_point_roundtrip);
     return UNITY_END();
 }

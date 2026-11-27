@@ -25,10 +25,23 @@ This personal-use project builds a standalone, car-safe rotary knob controller o
    - Support user-configurable brightness (`Low`/`Med`/`High`) and idle auto-dimming (`5s`/`10s`/`15s`, persisted in ESP32 NVS `Preferences` namespace `"arq_pro"`).
 6. **Decoupled & Unit-Testable Architecture:**
    - Keep **Goldhorn protocol parsing/formatting** (`lib/goldhorn_protocol`), **UI state machine** (`lib/ui_state`), **network transport** (`lib/goldhorn_net`), **captive portal / storage / logging** (`lib/wifi_portal`, `lib/nvs_store`, `lib/net_log`), and **hardware/LVGL drivers** (`lib/board_hal`, `lib/arq_ui`) strictly decoupled so protocol & state-machine logic can be unit-tested on macOS (`pio test -e native`) without hardware attached.
-7. **Toolchain:** Use **PlatformIO CLI (`pio`)** with the Arduino framework (`espressif32`) for automated builds, native tests, and USB-C flashing.
+7. **Lossless UI Asset & Memory Efficiency:**
+   - Store monochrome UI icons, stripes, and wordmarks as tight-cropped `LV_IMG_CF_ALPHA_8BIT` (`1 B/px`) tinted via `ui::createAlphaImg()`; store multi-color graphics rendered on pitch-black `#000000` as tight-cropped `LV_IMG_CF_TRUE_COLOR` (`2 B/px`) — avoid bloated padded `LV_IMG_CF_TRUE_COLOR_ALPHA` bitmaps.
+   - Keep high-frequency animated gauge fonts (e.g., `arq_font_sport_112`) uncompressed (`LV_FONT_FMT_TXT_PLAIN`) with minimal glyph subsets (`%`, `0-9`) so LVGL's 32-line partial draw strips never re-decompress tall glyphs during rapid rotary knob spins. Only use `LV_FONT_FMT_TXT_COMPRESSED` (`4 bpp` RLE + XOR prefilter; never `NO_PREFILTER` on LVGL 8.4) for large static/rarely-updated fonts.
+   - Compress full-screen boot animations with Delta-RLE (keyframes at `0` and loop start) + raw DEFLATE (`wbits=-15`), inflated once into temporary PSRAM via ESP32-S3 ROM `miniz` with `tinfl_decompressor` heap/PSRAM-allocated (never on `loopTask`'s 8 KB stack) and freed immediately when playback stops.
+   - Use `tools/optimize_assets.py` to optimize and bit-exact verify assets whenever UI bitmaps, fonts, or animations change.
+8. **Toolchain:** Use **PlatformIO CLI (`pio`)** with the Arduino framework (`espressif32`) for automated builds, native tests, and USB-C flashing.
 
 ## 3. Verification Before Finishing Changes
 
 - Run `pio test -e native` after editing protocol or state-machine logic.
+- Run `python3 tools/optimize_assets.py --check` after adding or modifying UI assets, custom fonts, or boot animations.
+- When hardware is connected and UI rendering/animation code changed, run `python3 tools/check_fps.py` (enforces 60 Hz gauge & 50+ FPS PSRAM slide targets) and verify visuals with `tools/capture_screenshot.py`.
 - Run `pio run` to verify clean ESP32-S3 firmware compilation before asking the user to flash/test on the LILYGO T-Encoder Pro.
 - Keep `README.md` and `docs/goldhorn-protocol.md` in sync with any user-facing feature changes.
+
+## 4. Token & Context Efficiency
+
+- Never `read_file` generated hex-array files (`lib/arq_ui/arq_assets.c`, `arq_font_sport_112.c`, `boot_rle_data.c`, `player_icons.c`); inspect them with `tools/optimize_assets.py --check` or targeted `grep`.
+- Use targeted line ranges (`StartLine`/`EndLine`) on large files and batch parallel reads/edits in one turn.
+- Batch edits before building/flashing; keep replies concise and avoid repeating file contents already shown.

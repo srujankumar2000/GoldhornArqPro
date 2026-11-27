@@ -1,13 +1,17 @@
 #include <Arduino.h>
+#include <esp_sleep.h>
+#include <algorithm>
 #include <cmath>
 #include "app_config.h"
 #include "arq_ui.h"
+#include "ble_media.h"
 #include "board_hal.h"
 #include "controller_state.h"
 #include "goldhorn_net.h"
 #include "net_log.h"
 #include "nvs_store.h"
 #include "pin_config.h"
+#include "thermal_guard.h"
 #include "wifi_portal.h"
 
 #if __has_include("secrets.h")
@@ -16,6 +20,9 @@
 #include "secrets.h.example"
 #endif
 
+// Persists across ESP32-S3 Deep Sleep (cleared on full ignition power-off or cool-down)
+RTC_DATA_ATTR bool gThermalSleepActive = false;
+
 namespace {
 
 BoardHal gHal;
@@ -23,17 +30,48 @@ goldhorn::NvsSettingsStore gStore;
 goldhorn::WifiCredentials gWifiCreds;
 goldhorn::ControllerState gCtrl(0);
 goldhorn::GoldhornNetClient gNet;
+goldhorn::BleMediaController gBle;
 goldhorn::WifiSetupPortal gPortal;
 goldhorn::ArqUi gUi;
+goldhorn::RotaryAccelerator gMasterAccel;
+goldhorn::ThermalGuard gThermal;
 
 float gCurrentBrightness = 255.0f;
 uint8_t gLastHwBrightness = 255;
 uint32_t gLastBriStepMs = 0;
 uint32_t gLastNetSyncMs = 0;
-uint32_t gLastMasterDetentMs = 0;
+uint32_t gLastThermalCheckMs = 0;
 uint32_t gBootStartMs = 0;
 bool gWifiStarted = false;
 bool gUiDirty = true;
+uint32_t gLoopAccUs = 0;
+uint32_t gLoopSamples = 0;
+uint32_t gLoopMaxUs = 0;
+
+void triggerThermalShutdown(float tempC, bool radiosActive) {
+    goldhorn::NetLog::logf("THERM", "HIGH TEMP %.1f C -> showing warning & shutting down", tempC);
+    if (radiosActive) {
+        if (gPortal.isActive()) gPortal.stop();
+        gNet.stop();
+        gBle.setEnabled(false);
+    }
+
+    gHal.setBrightness(90);
+    gUi.showHighTempWarning(tempC);
+    if (gCtrl.settings().buzzer != goldhorn::BuzzerMode::Off) {
+        gHal.beepDoubleTap();
+    }
+
+    const uint32_t warnStart = millis();
+    while (static_cast<uint32_t>(millis() - warnStart) < 3500) {
+        gHal.updateBuzzer();
+        delay(20);
+    }
+
+    goldhorn::NetLog::flushNow();
+    gThermalSleepActive = true;
+    gHal.enterThermalDeepSleep(60);
+}
 
 void startGoldhornWifi() {
     gNet.begin(gWifiCreds.ssid.c_str(),
@@ -57,10 +95,49 @@ void dispatchActions(const goldhorn::PendingActions& act) {
         delay(120);
         ESP.restart();
     }
+    if (act.reconnectWifi) {
+        goldhorn::NetLog::logLine("WIFI", "User requested Wi-Fi reconnect");
+        gNet.stop();
+        startGoldhornWifi();
+        gUiDirty = true;
+    }
+    if (act.resetWifi) {
+        goldhorn::NetLog::logLine("WIFI", "User requested Reset Wi-Fi -> clearing saved credentials");
+        gStore.clearWifi();
+        gWifiCreds.ssid.clear();
+        gWifiCreds.password.clear();
+        gWifiCreds.hostIp = GOLDHORN_HOST_IP;
+    }
+    if (act.btSetEnabled) {
+        gBle.setEnabled(act.btEnabledValue);
+        gUiDirty = true;
+    }
+    if (act.btStartPairing) {
+        gBle.startPairing();
+        gUiDirty = true;
+    }
+    if (act.btStopPairing) {
+        gBle.stopPairing();
+        gUiDirty = true;
+    }
+    if (act.btDisconnect) {
+        gBle.disconnectPeer();
+        gUiDirty = true;
+    }
+    if (act.btReconnect) {
+        gBle.connectDevice(act.btTargetAddr);
+        gUiDirty = true;
+    }
+    if (act.btForget) {
+        gBle.forgetDevice(act.btTargetAddr);
+        gUiDirty = true;
+    }
     if (act.enterWifiSetup) {
         goldhorn::NetLog::logLine("UI", "Entering Wi-Fi Setup QR Portal");
         goldhorn::NetLog::flushNow();
+        gUi.stopBootAnimation();
         gNet.stop();
+        gBle.pauseForPortal();
         gPortal.start(gWifiCreds);
         gUiDirty = true;
         return;
@@ -68,6 +145,7 @@ void dispatchActions(const goldhorn::PendingActions& act) {
     if (act.exitWifiSetup) {
         goldhorn::NetLog::logLine("UI", "Exiting Wi-Fi Setup QR Portal");
         gPortal.stop();
+        gBle.resumeAfterPortal();
         startGoldhornWifi();
         gUiDirty = true;
         return;
@@ -83,39 +161,41 @@ void dispatchActions(const goldhorn::PendingActions& act) {
     if (act.sendPreset) {
         const bool ok = gNet.sendSelectPreset(act.presetToSend);
         goldhorn::NetLog::logf("CMD", "TX G setDSPmode=%d: (%s)", act.presetToSend, ok ? "ok" : "offline");
-        if (!ok) {
-            // Offline desk test: immediately apply selected preset locally so all 8 test presets work!
-            goldhorn::GoldhornDspState sim = gCtrl.dspState();
-            sim.activePresetIndex = act.presetToSend;
-            sim.dspSwitching = false;
-            gCtrl.applyRemoteDspOnly(sim, millis());
-        }
+    }
+    if (act.sendMediaPlayPause) {
+        gBle.sendPlayPause();
+        gUi.flashPlayerButton(1);
+    }
+    if (act.sendMediaNext) {
+        gBle.sendNext();
+        gUi.flashPlayerButton(2);
+    }
+    if (act.sendMediaPrev) {
+        gBle.sendPrev();
+        gUi.flashPlayerButton(0);
     }
 }
 
-// Automotive rotary acceleration on Master Volume (0-100):
-// Slow clicks = exact ±1 precision; brisk twists = effortless 2x/3x sweep
+// Exponential rotary acceleration on Master Volume (1-60 native Goldhorn steps):
+// Slow clicks = exact ±1; fast twists ramp exponentially (even faster when turning DOWN)
 int32_t applyMasterVelocity(int32_t rawDetents, uint32_t nowMs) {
-    if (gCtrl.screen() != goldhorn::ScreenId::MasterVolume || rawDetents == 0) {
+    const auto scr = gCtrl.screen();
+    if ((scr != goldhorn::ScreenId::MasterVolume && scr != goldhorn::ScreenId::Player) || rawDetents == 0) {
+        gMasterAccel.reset();
         return rawDetents;
     }
-    const uint32_t dt = nowMs - gLastMasterDetentMs;
-    gLastMasterDetentMs = nowMs;
-
-    int32_t mult = 1;
-    if (dt < 45) {
-        mult = 3;
-    } else if (dt < 110) {
-        mult = 2;
-    }
-    return rawDetents * mult;
+    return gMasterAccel.scaleMasterVolume(rawDetents, nowMs);
 }
 
 void updateSmoothBrightness(uint32_t nowMs) {
     if (static_cast<uint32_t>(nowMs - gLastBriStepMs) < 16) return;
     gLastBriStepMs = nowMs;
 
-    const float target = static_cast<float>(gCtrl.targetBrightnessByte());
+    uint8_t targetByte = gCtrl.targetBrightnessByte();
+    if (gThermal.isThrottled()) {
+        targetByte = std::min<uint8_t>(targetByte, 65);  // Thermal cap to Low brightness
+    }
+    const float target = static_cast<float>(targetByte);
     const float diff = target - gCurrentBrightness;
     if (fabsf(diff) < 1.0f) {
         gCurrentBrightness = target;
@@ -139,41 +219,71 @@ goldhorn::NetStatusView buildNetView() {
     view.ssid = gWifiCreds.ssid.c_str();
     view.qrPayload = goldhorn::WifiSetupPortal::kQrPayload;
     view.portalClients = gPortal.connectedClients();
+    view.bleConnected = gBle.isConnected();
+    view.blePairing = gBle.isPairing();
+    view.bleBonds = gBle.bondedCount();
     return view;
 }
 
 void printSystemTelemetry() {
     lv_mem_monitor_t lvMon{};
     lv_mem_monitor(&lvMon);
-    Serial.printf("[SYS] Heap free=%u B (min=%u B) | PSRAM free=%u B | LVGL used=%u%% (%u/%u B, frag=%u%%)\n",
+    const uint32_t avgUs = gLoopSamples ? (gLoopAccUs / gLoopSamples) : 0;
+    const float dieTempC = BoardHal::readChipTempC();
+    Serial.printf("[SYS] Heap free=%u B (min=%u B) | PSRAM free=%u B | LVGL used=%u%% (%u/%u B, frag=%u%%) | Loop avg=%lu us max=%lu us | Temp=%.1f C\n",
                   static_cast<unsigned>(ESP.getFreeHeap()),
                   static_cast<unsigned>(ESP.getMinFreeHeap()),
                   static_cast<unsigned>(ESP.getFreePsram()),
                   static_cast<unsigned>(lvMon.used_pct),
                   static_cast<unsigned>(lvMon.total_size - lvMon.free_size),
                   static_cast<unsigned>(lvMon.total_size),
-                  static_cast<unsigned>(lvMon.frag_pct));
+                  static_cast<unsigned>(lvMon.frag_pct),
+                  static_cast<unsigned long>(avgUs),
+                  static_cast<unsigned long>(gLoopMaxUs),
+                  dieTempC);
+    gLoopAccUs = 0;
+    gLoopSamples = 0;
+    gLoopMaxUs = 0;
 }
 
 }  // namespace
 
 void setup() {
+    // 0. Check thermal sleep state BEFORE powering display, Wi-Fi, or BLE
+    const esp_sleep_wakeup_cause_t wakeCause = esp_sleep_get_wakeup_cause();
+    const float bootTempC = BoardHal::readChipTempC();
+    if (wakeCause == ESP_SLEEP_WAKEUP_TIMER && gThermalSleepActive) {
+        if (!goldhorn::ThermalGuard::isSafeToResumeFromSleep(bootTempC)) {
+            gHal.enterThermalDeepSleep(60);  // Still hot -> stay asleep with screen dark
+        }
+        gThermalSleepActive = false;
+    }
+
     Serial.begin(115200);
     const uint32_t waitStart = millis();
     while (!Serial && (millis() - waitStart) < 1000) {
         delay(10);
     }
 
+    goldhorn::NetLog::begin();
+    gCtrl.loadSettings(gStore.load());
+
+    // If user forced switch-on (knob press or ignition) while overheated -> show HIGH TEMP warning & shut down!
+    if (goldhorn::ThermalGuard::isBootOverheated(bootTempC, gThermalSleepActive)) {
+        gHal.begin();
+        gUi.begin(gHal.display());
+        triggerThermalShutdown(bootTempC, false);
+    }
+    gThermalSleepActive = false;
+
     Serial.println("\n================================================");
     Serial.printf(" %s v%s — Live Goldhorn Wi-Fi + QR Setup\n", APP_NAME, APP_VERSION);
     Serial.println("================================================");
 
-    goldhorn::NetLog::begin();
-    gCtrl.loadSettings(gStore.load());
     gWifiCreds = gStore.loadWifi(GOLDHORN_WIFI_SSID, GOLDHORN_WIFI_PASS, GOLDHORN_HOST_IP);
-    goldhorn::NetLog::logf("BOOT", "=== %s v%s | SSID='%s' IP=%s ===",
+    goldhorn::NetLog::logf("BOOT", "=== %s v%s | SSID='%s' IP=%s | Temp=%.1f C ===",
                            APP_NAME, APP_VERSION,
-                           gWifiCreds.ssid.c_str(), gWifiCreds.hostIp.c_str());
+                           gWifiCreds.ssid.c_str(), gWifiCreds.hostIp.c_str(), bootTempC);
 
     gHal.begin();
     gCurrentBrightness = static_cast<float>(gCtrl.targetBrightnessByte());
@@ -194,25 +304,38 @@ void setup() {
         gCtrl.applyRemoteDspOnly(st, millis());
         gUiDirty = true;
     });
+    gBle.onConnectionChanged([](bool connected) {
+        gCtrl.setBleConnected(connected, millis());
+        gUiDirty = true;
+    });
+    gBle.onPeersChanged([](const std::vector<goldhorn::BlePeerInfo>& peers) {
+        gCtrl.setBlePeers(peers);
+        gUiDirty = true;
+    });
+    gBle.onTargetChanged([](const std::string& addr) {
+        gStore.savePreferredBlePeer(addr);
+    });
+    gBle.onMetadataReceived([](const std::string& payload) {
+        goldhorn::MediaTrackInfo info{};
+        if (goldhorn::parseBleMediaPayload(payload, info)) {
+            gCtrl.applyBleMediaMetadata(info);
+            gUiDirty = true;
+        }
+    });
 
-    // Seed 8 test presets for desk preview (overwritten automatically when real Goldhorn DSP connects)
-    {
-        goldhorn::GoldhornDspState seed{};
-        goldhorn::parseDspLine("DSPmode=21111111:\n", seed);
-        goldhorn::parseDspLine(
-            "DSP_MODE_NAME_LIST=Daily Drive/Vocal Focus/Jazz Club/Rock Live/Classical Hall/Bass Boost/Highway Mode/Studio Flat:\n",
-            seed);
-        gCtrl.applyRemoteDspOnly(seed, 0);
-    }
+    gBootStartMs = millis();
+#if !BENCH_BYPASS_WIFI_GATE
+    gCtrl.beginBootConnectionWait(gBootStartMs);
+#endif
 
     gUi.sync(gCtrl, buildNetView());
-    // Play Sonic Reactor boot animation for 5 seconds, then transition straight to Master Volume!
+    // Play Sonic Reactor intro + pulsing EQ bars until Goldhorn connects (auto-opens QR Setup after 30s or auth failure)
     gUi.startBootAnimation();
-    gBootStartMs = millis();
     gWifiStarted = false;  // Defer Wi-Fi scan until after the 1.65s intro burst for silky 60fps animation
 }
 
 void loop() {
+    const uint32_t loopStartUs = micros();
     const uint32_t now = millis();
 
     gHal.updateBuzzer();
@@ -221,19 +344,45 @@ void loop() {
         goldhorn::NetLog::loop();
     }
 
-    // Optional USB Serial commands: 'L'=dump logs, 'C'=clear logs, 'M'=memory telemetry, 'S'=screenshot
+    // Optional USB Serial commands: 'L'=logs, 'C'=clear logs, 'M'=telemetry, 'S'=screenshot, 'F'=FPS bench, 'T'=test thermal shutdown
     while (Serial.available() > 0) {
         const char c = static_cast<char>(Serial.read());
         if (c == 'L' || c == 'l') goldhorn::NetLog::dumpToSerial();
         else if (c == 'C' || c == 'c') goldhorn::NetLog::clear();
         else if (c == 'M' || c == 'm') printSystemTelemetry();
         else if (c == 'S' || c == 's') gUi.captureScreenshot(Serial);
+        else if (c == 'F' || c == 'f') gUi.runFpsBenchmark(Serial);
+        else if (c == 'T' || c == 't') triggerThermalShutdown(88.0f, true);
     }
 
-    // Start Wi-Fi STA silently after the heavy 1.65s gyro/shockwave/ARQ burst finishes
+    // Periodic ESP32-S3 silicon thermal protection check (every 5s)
+    if (static_cast<uint32_t>(now - gLastThermalCheckMs) >= 5000) {
+        gLastThermalCheckMs = now;
+        const float tempC = BoardHal::readChipTempC();
+        const auto prevLvl = gThermal.level();
+        const auto lvl = gThermal.update(tempC);
+        if (lvl != prevLvl) {
+            if (lvl == goldhorn::ThermalLevel::Throttled) {
+                goldhorn::NetLog::logf("THERM", "High temp %.1f C -> capping AMOLED brightness to Low", tempC);
+            } else if (lvl == goldhorn::ThermalLevel::Normal) {
+                goldhorn::NetLog::logf("THERM", "Cooled to %.1f C -> restoring normal brightness", tempC);
+            }
+        }
+        if (lvl == goldhorn::ThermalLevel::Critical) {
+            triggerThermalShutdown(tempC, true);
+        }
+    }
+
+    // Start BLE HID + Wi-Fi STA silently after the heavy 1.65s intro burst finishes
+    // (init BLE before Wi-Fi STA for clean ESP32-S3 2.4 GHz coexistence)
     if (!gWifiStarted && (!gUi.isBootAnimating() || static_cast<uint32_t>(now - gBootStartMs) >= 1650)) {
         gWifiStarted = true;
+        gBle.begin(gCtrl.settings().btEnabled, gStore.loadPreferredBlePeer());
         startGoldhornWifi();
+    }
+
+    if (gWifiStarted) {
+        gBle.loop();
     }
 
     if (gPortal.isActive()) {
@@ -243,7 +392,8 @@ void loop() {
             gStore.saveWifi(gWifiCreds);
             delay(250);  // Let HTTP confirmation reach iPhone before dropping SoftAP
             gPortal.stop();
-            gCtrl.closeWifiSetup(now);
+            gBle.resumeAfterPortal();
+            gCtrl.onWifiCredentialsSaved(now);
             if (gCtrl.settings().buzzer != goldhorn::BuzzerMode::Off) {
                 gHal.beepStartup();
             }
@@ -254,34 +404,48 @@ void loop() {
         gNet.loop();
     }
 
-    // 1. Hardware PCNT Rotary Encoder
+    // Update boot-to-Wi-Fi gating (30s timeout / auth-fail -> QR Setup) and mid-drive disconnect lockout
+    if (!gPortal.isActive()) {
+        const bool bootIntroDone = gWifiStarted && gUi.isBootIntroFinished();
+        const auto prevPhase = gCtrl.linkPhase();
+        const auto prevScr = gCtrl.screen();
+        dispatchActions(gCtrl.updateLinkStatus(gNet.isReady(),
+                                               gNet.hasCredentials(),
+                                               gNet.authFailed(),
+                                               bootIntroDone,
+                                               now));
+        if (gCtrl.linkPhase() != prevPhase || gCtrl.screen() != prevScr) {
+            gUiDirty = true;
+        }
+    }
+
+    // 1. Hardware PCNT Rotary Encoder (locked out during Boot & Reconnecting overlay)
     const int32_t rawDelta = gHal.consumeEncoderDelta();
-    if (rawDelta != 0 && !gUi.isBootAnimating()) {
+    if (rawDelta != 0 && !gUi.isBootAnimating() && !gCtrl.isControlsLocked()) {
         const int32_t scaledDelta = applyMasterVelocity(rawDelta, now);
         dispatchActions(gCtrl.onRotaryDelta(scaledDelta, now));
         gUiDirty = true;
     }
 
     // 2. Physical Push Button (IO0)
-    //    On loading screen: ONLY LongPress opens Settings; ShortPress does not enter Volume.
+    //    During Boot or Reconnecting: ONLY LongPress is active (opens Wi-Fi Setup QR).
     const ButtonEvent btn = gHal.pollButton();
     if (btn == ButtonEvent::ShortPress) {
-        if (!gUi.isBootAnimating()) {
+        if (!gUi.isBootAnimating() && !gCtrl.isControlsLocked()) {
             dispatchActions(gCtrl.onShortPress(now));
             gUiDirty = true;
         }
     } else if (btn == ButtonEvent::LongPress) {
-        if (gUi.isBootAnimating()) {
-            gUi.stopBootAnimation();
-        }
         dispatchActions(gCtrl.onLongPress(now));
         gUiDirty = true;
     }
 
-    // 3. Capacitive Touch Gestures (skip I2C polling completely on Settings, Presets, WifiSetup & boot!)
+    // 3. Capacitive Touch Gestures (skip I2C polling completely during Boot, Reconnecting, Settings, Presets & WifiSetup!)
     const bool touchAllowed = !gUi.isBootAnimating() &&
+                              !gCtrl.isControlsLocked() &&
                               (gCtrl.screen() == goldhorn::ScreenId::MasterVolume ||
-                               gCtrl.screen() == goldhorn::ScreenId::SubVolume);
+                               gCtrl.screen() == goldhorn::ScreenId::SubVolume ||
+                               gCtrl.screen() == goldhorn::ScreenId::Player);
     if (touchAllowed) {
         const TouchState ts = gHal.pollTouch();
         if (ts.gesture == TouchGesture::DoubleTap) {
@@ -290,10 +454,25 @@ void loop() {
         } else if (ts.gesture == TouchGesture::SwipeDown) {
             dispatchActions(gCtrl.onSwipeDown(now));
             gUiDirty = true;
+        } else if (ts.gesture == TouchGesture::SwipeLeft) {
+            dispatchActions(gCtrl.onSwipeLeft(now));
+            gUiDirty = true;
+        } else if (ts.gesture == TouchGesture::SwipeRight) {
+            dispatchActions(gCtrl.onSwipeRight(now));
+            gUiDirty = true;
         } else if (ts.gesture == TouchGesture::Tap) {
             const auto hit = gUi.hitTestTap(ts.x, ts.y, gCtrl);
             if (hit.action == goldhorn::UiTapAction::OpenSettings) {
                 dispatchActions(gCtrl.onSettingsIconTap(now));
+                gUiDirty = true;
+            } else if (hit.action == goldhorn::UiTapAction::MediaPlayPause) {
+                dispatchActions(gCtrl.onMediaPlayPause(now));
+                gUiDirty = true;
+            } else if (hit.action == goldhorn::UiTapAction::MediaNext) {
+                dispatchActions(gCtrl.onMediaNext(now));
+                gUiDirty = true;
+            } else if (hit.action == goldhorn::UiTapAction::MediaPrev) {
+                dispatchActions(gCtrl.onMediaPrev(now));
                 gUiDirty = true;
             }
         }
@@ -309,18 +488,29 @@ void loop() {
     // 5. Smooth hardware AMOLED brightness ramp
     updateSmoothBrightness(now);
 
-    // 6. Sync LVGL widgets on state changes + 1 Hz link/portal refresh
-    if (gUiDirty || static_cast<uint32_t>(now - gLastNetSyncMs) >= 1000) {
+    // 6. Sync LVGL widgets on state changes + 1 Hz link/portal refresh (defer 1 Hz idle sync during active slide!)
+    const bool idleSyncDue = !gUi.isTransitionAnimating() && static_cast<uint32_t>(now - gLastNetSyncMs) >= 1000;
+    if (gUiDirty || gUi.consumeNeedsSync() || idleSyncDue) {
         gUiDirty = false;
         gLastNetSyncMs = now;
         gUi.sync(gCtrl, buildNetView());
     }
 
-    // 7. Pump 5-second Sonic Reactor boot animation, then hand off cleanly to Master Volume LVGL UI
-    const bool bootDurationDone = static_cast<uint32_t>(now - gBootStartMs) >= 5000;
-    gUi.loop(bootDurationDone);
+    // 7. Pump Sonic Reactor boot animation, then drive 60fps LVGL UI
+#if BENCH_BYPASS_WIFI_GATE
+    const bool bootReady = static_cast<uint32_t>(now - gBootStartMs) >= 3000;
+#else
+    const bool bootReady = (gCtrl.linkPhase() == goldhorn::LinkPhase::Connected);
+#endif
+    gUi.loop(bootReady);
 
-    // Adaptive CPU cadence: 1ms during active animations/portal, 4ms cool idle (4x fewer wakeups!)
-    const bool highActivity = gUi.isBootAnimating() || gUi.isArcAnimating() || gPortal.isActive();
+    const uint32_t loopDurUs = static_cast<uint32_t>(micros() - loopStartUs);
+    gLoopAccUs += loopDurUs;
+    ++gLoopSamples;
+    if (loopDurUs > gLoopMaxUs) gLoopMaxUs = loopDurUs;
+
+    // Adaptive CPU cadence: 1ms during active animations/transitions/portal, 4ms cool idle (4x fewer wakeups!)
+    const bool highActivity = gUi.isBootAnimating() || gUi.isArcAnimating() ||
+                              gUi.isTransitionAnimating() || gPortal.isActive();
     delay(highActivity ? 1 : 4);
 }

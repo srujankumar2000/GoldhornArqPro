@@ -25,6 +25,7 @@ private:
 
     Arduino_GFX* gfx_ = nullptr;
     uint16_t* frameBuf_ = nullptr;
+    uint16_t* rleBuf_ = nullptr;
     bool active_ = false;
     uint16_t curFrame_ = 0;
     uint32_t frameIntervalMs_ = 68;

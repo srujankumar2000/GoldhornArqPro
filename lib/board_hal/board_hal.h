@@ -22,6 +22,8 @@ enum class TouchGesture : uint8_t {
     DoubleTap,
     SwipeUp,
     SwipeDown,
+    SwipeLeft,
+    SwipeRight,
 };
 
 struct TouchState {
@@ -42,6 +44,11 @@ public:
     Arduino_GFX* display() { return gfx_; }
     void setBrightness(uint8_t level);
     uint8_t brightness() const { return brightness_; }
+    void powerOffDisplay();
+
+    // ESP32-S3 internal silicon die temperature & thermal deep sleep
+    static float readChipTempC();
+    void enterThermalDeepSleep(uint32_t recheckSec = 60);
 
     // Rotary encoder (returns signed detent delta since last call)
     int32_t consumeEncoderDelta();

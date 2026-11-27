@@ -1,0 +1,129 @@
+#pragma once
+
+#include <lvgl.h>
+#include <cstdint>
+#include <string>
+#include "pin_config.h"
+
+namespace goldhorn::ui {
+
+// Motorsport Red & Dark Carbon Cluster Palette
+constexpr uint32_t kColBlack         = 0x000000;
+constexpr uint32_t kColBezelRing     = 0x171A1E;
+constexpr uint32_t kColTrack         = 0x202226;
+constexpr uint32_t kColRaceRed       = 0xFF141E;
+constexpr uint32_t kColRaceRedDark   = 0xCC0D16;
+constexpr uint32_t kColSubCyan       = 0x00A8C6;  // Refined cockpit cyan (car-safe, zero glare)
+constexpr uint32_t kColEmerald       = 0x00E676;
+constexpr uint32_t kColWhite         = 0xFFFFFF;
+constexpr uint32_t kColSilver        = 0xDCE1E8;
+constexpr uint32_t kColMutedText     = 0x9BA2AE;
+constexpr uint32_t kColCardBgLeft    = 0x13151A;
+constexpr uint32_t kColCardBgRight   = 0x1B1E25;
+constexpr uint32_t kColCardBorder    = 0x252831;
+constexpr uint32_t kColSettingFocusL = 0x48070D;  // Deep crimson glow (left)
+constexpr uint32_t kColSettingFocusR = 0x1A0507;  // Subtle dark crimson (right)
+constexpr uint32_t kColScrollTrack   = 0x22252C;
+
+// Smooth Motorsport Arc Geometry (350x350, 12px stroke, 276-deg sweep framing ARQ [PRO])
+constexpr int16_t kArcSize      = 350;
+constexpr int16_t kArcWidth     = 12;
+constexpr int16_t kArcStartDeg  = 132;
+constexpr int16_t kArcSweepDeg  = 276;
+constexpr float   kArcMidRadius = 169.0f;
+constexpr int32_t kArcScaleMax  = 1000;
+
+constexpr int16_t kScrollTrackH = 136;
+constexpr int16_t kScrollThumbH = 44;
+
+// Zero-allocation FNV-1a 32-bit diff hash helper for LVGL idle-tick skipping
+struct Fnv1a {
+    uint32_t h = 2166136261u;
+
+    void mix(uint32_t v) {
+        h ^= v;
+        h *= 16777619u;
+    }
+
+    void mixStr(const char* s) {
+        if (!s) return;
+        for (const char* p = s; *p != '\0'; ++p) {
+            mix(static_cast<uint8_t>(*p));
+        }
+    }
+
+    void mixStr(const std::string& s) {
+        for (char c : s) {
+            mix(static_cast<uint8_t>(c));
+        }
+    }
+
+    uint32_t finish() const { return h ? h : 1u; }
+};
+
+inline void styleTransparentLayer(lv_obj_t* obj) {
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_size(obj, LCD_WIDTH, LCD_HEIGHT);
+    lv_obj_center(obj);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+inline lv_obj_t* createAlphaImg(lv_obj_t* parent, const lv_img_dsc_t* src, uint32_t colorHex) {
+    lv_obj_t* img = lv_img_create(parent);
+    lv_obj_remove_style_all(img);
+    lv_img_set_src(img, src);
+    lv_obj_set_style_img_recolor(img, lv_color_hex(colorHex), 0);
+    lv_obj_set_style_img_recolor_opa(img, LV_OPA_COVER, 0);
+    return img;
+}
+
+inline void styleCardIdle(lv_obj_t* row, lv_coord_t radius) {
+    lv_obj_set_style_radius(row, radius, 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(0x161920), 0);
+    lv_obj_set_style_bg_grad_dir(row, LV_GRAD_DIR_NONE, 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(kColCardBorder), 0);
+}
+
+inline void styleCardFocusRed(lv_obj_t* row, lv_coord_t radius) {
+    lv_obj_set_style_radius(row, radius, 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(kColRaceRed), 0);
+    lv_obj_set_style_bg_grad_color(row, lv_color_hex(kColRaceRedDark), 0);
+    lv_obj_set_style_bg_grad_dir(row, LV_GRAD_DIR_HOR, 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(0xFF4D55), 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+}
+
+inline void styleCardFocusCrimson(lv_obj_t* row, lv_coord_t radius, bool subtleTwoRow = false) {
+    lv_obj_set_style_radius(row, radius, 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(subtleTwoRow ? 0x220609 : kColSettingFocusL), 0);
+    lv_obj_set_style_bg_grad_color(row, lv_color_hex(subtleTwoRow ? 0x130507 : kColSettingFocusR), 0);
+    lv_obj_set_style_bg_grad_dir(row, LV_GRAD_DIR_HOR, 0);
+    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(row, lv_color_hex(kColRaceRed), 0);
+    lv_obj_set_style_border_width(row, 2, 0);
+}
+
+inline lv_obj_t* createScrollbarThumb(lv_obj_t* parent, lv_coord_t yOff) {
+    lv_obj_t* track = lv_obj_create(parent);
+    lv_obj_remove_style_all(track);
+    lv_obj_set_size(track, 5, kScrollTrackH);
+    lv_obj_set_style_radius(track, 3, 0);
+    lv_obj_set_style_bg_color(track, lv_color_hex(kColScrollTrack), 0);
+    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+    lv_obj_align(track, LV_ALIGN_RIGHT_MID, -22, yOff);
+
+    lv_obj_t* thumb = lv_obj_create(track);
+    lv_obj_remove_style_all(thumb);
+    lv_obj_set_size(thumb, 5, kScrollThumbH);
+    lv_obj_set_style_radius(thumb, 3, 0);
+    lv_obj_set_style_bg_color(thumb, lv_color_hex(kColRaceRed), 0);
+    lv_obj_set_style_bg_opa(thumb, LV_OPA_COVER, 0);
+    lv_obj_set_pos(thumb, 0, 0);
+    return thumb;
+}
+
+}  // namespace goldhorn::ui

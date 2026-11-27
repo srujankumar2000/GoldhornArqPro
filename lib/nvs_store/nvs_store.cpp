@@ -23,17 +23,28 @@ ControllerSettings NvsSettingsStore::load() {
     if (bri <= 2) s.brightness = static_cast<BrightnessPreset>(bri);
 
     const uint16_t dim = prefs.getUShort("autodim", s.autoDimSec);
-    if (dim == 5 || dim == 10 || dim == 15) s.autoDimSec = dim;
+    if (dim == 0 || dim == 5 || dim == 10 || dim == 15) s.autoDimSec = dim;
 
     const uint16_t ret = prefs.getUShort("autoret", s.autoReturnSec);
     if (ret == 5 || ret == 10) s.autoReturnSec = ret;
 
+    const uint8_t pAct = prefs.getUChar("pset_act", static_cast<uint8_t>(s.afterPreset));
+    if (pAct <= 2) s.afterPreset = static_cast<PresetAction>(pAct);
+
+    const uint8_t vDisp = prefs.getUChar("vol_disp", static_cast<uint8_t>(s.volumeDisplay));
+    if (vDisp <= 1) s.volumeDisplay = static_cast<VolumeDisplayMode>(vDisp);
+
+    s.btEnabled = prefs.getBool("bt_en", s.btEnabled);
+
     prefs.end();
-    Serial.printf("[NVS] Loaded: buzzer=%u bright=%u autoDim=%us autoRet=%us\n",
+    Serial.printf("[NVS] Loaded: buzzer=%u bright=%u autoDim=%us autoRet=%us volDisp=%u afterPreset=%u bt=%u\n",
                   static_cast<unsigned>(s.buzzer),
                   static_cast<unsigned>(s.brightness),
                   static_cast<unsigned>(s.autoDimSec),
-                  static_cast<unsigned>(s.autoReturnSec));
+                  static_cast<unsigned>(s.autoReturnSec),
+                  static_cast<unsigned>(s.volumeDisplay),
+                  static_cast<unsigned>(s.afterPreset),
+                  static_cast<unsigned>(s.btEnabled ? 1 : 0));
     return s;
 }
 
@@ -48,13 +59,19 @@ void NvsSettingsStore::save(const ControllerSettings& s) {
     prefs.putUChar("bright", static_cast<uint8_t>(s.brightness));
     prefs.putUShort("autodim", s.autoDimSec);
     prefs.putUShort("autoret", s.autoReturnSec);
+    prefs.putUChar("vol_disp", static_cast<uint8_t>(s.volumeDisplay));
+    prefs.putUChar("pset_act", static_cast<uint8_t>(s.afterPreset));
+    prefs.putBool("bt_en", s.btEnabled);
     prefs.end();
 
-    Serial.printf("[NVS] Saved: buzzer=%u bright=%u autoDim=%us autoRet=%us\n",
+    Serial.printf("[NVS] Saved: buzzer=%u bright=%u autoDim=%us autoRet=%us volDisp=%u afterPreset=%u bt=%u\n",
                   static_cast<unsigned>(s.buzzer),
                   static_cast<unsigned>(s.brightness),
                   static_cast<unsigned>(s.autoDimSec),
-                  static_cast<unsigned>(s.autoReturnSec));
+                  static_cast<unsigned>(s.autoReturnSec),
+                  static_cast<unsigned>(s.volumeDisplay),
+                  static_cast<unsigned>(s.afterPreset),
+                  static_cast<unsigned>(s.btEnabled ? 1 : 0));
 }
 
 WifiCredentials NvsSettingsStore::loadWifi(const char* defaultSsid, const char* defaultPass, const char* defaultIp) {
@@ -99,6 +116,48 @@ void NvsSettingsStore::saveWifi(const WifiCredentials& creds) {
     prefs.end();
 
     Serial.printf("[NVS] Saved new Wi-Fi SSID '%s' (IP %s)\n", creds.ssid.c_str(), creds.hostIp.c_str());
+}
+
+void NvsSettingsStore::clearWifi() {
+    Preferences prefs;
+    if (!prefs.begin(kNamespace, false /* readWrite */)) {
+        Serial.println("[NVS] ERROR: failed to clear Wi-Fi credentials");
+        return;
+    }
+    prefs.remove("wifi_ssid");
+    prefs.remove("wifi_pass");
+    prefs.remove("wifi_ip");
+    prefs.end();
+    Serial.println("[NVS] Cleared saved Wi-Fi credentials");
+}
+
+std::string NvsSettingsStore::loadPreferredBlePeer() {
+    Preferences prefs;
+    if (!prefs.begin(kNamespace, true /* readOnly */)) {
+        return "";
+    }
+    const String addr = prefs.getString("bt_pref", "");
+    prefs.end();
+    if (addr.length() > 0) {
+        Serial.printf("[NVS] Loaded preferred BLE device '%s'\n", addr.c_str());
+    }
+    return std::string(addr.c_str());
+}
+
+void NvsSettingsStore::savePreferredBlePeer(const std::string& addr) {
+    Preferences prefs;
+    if (!prefs.begin(kNamespace, false /* readWrite */)) {
+        Serial.println("[NVS] ERROR: failed to save preferred BLE device");
+        return;
+    }
+    if (addr.empty()) {
+        prefs.remove("bt_pref");
+        Serial.println("[NVS] Cleared preferred BLE device");
+    } else {
+        prefs.putString("bt_pref", addr.c_str());
+        Serial.printf("[NVS] Saved preferred BLE device '%s'\n", addr.c_str());
+    }
+    prefs.end();
 }
 
 }  // namespace goldhorn

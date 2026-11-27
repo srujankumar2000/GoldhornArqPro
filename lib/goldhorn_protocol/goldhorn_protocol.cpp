@@ -65,6 +65,19 @@ std::string trimLine(const std::string& raw) {
     return raw.substr(start, end - start);
 }
 
+// Exact Goldhorn P2 DSPA Pro 0..60 hardware step <-> MPD 0..100 mapping:
+// Goldhorn snaps incoming MPD volume via ((vol + 1) * 60) / 100; sending round(step * 100 / 60)
+// produces exact fixed points for all 61 steps (0..60) with zero delayed bounce-back!
+int masterStepToMpdVol(int step) {
+    const int s = clampInt(step, kMasterStepMin, kMasterStepMax);
+    return (s * kMasterVolMax + (kMasterStepMax / 2)) / kMasterStepMax;
+}
+
+int mpdVolToMasterStep(int mpdVol) {
+    const int v = clampInt(mpdVol, kMasterVolMin, kMasterVolMax);
+    return clampInt(((v + 1) * kMasterStepMax) / kMasterVolMax, kMasterStepMin, kMasterStepMax);
+}
+
 // --- MPD :6600 Command Formatters ---
 std::string formatMpdStatus() { return "status\n"; }
 
@@ -72,7 +85,7 @@ std::string formatMpdSetVol(int volume) {
     return "setvol " + std::to_string(clampInt(volume, kMasterVolMin, kMasterVolMax)) + "\n";
 }
 
-std::string formatMpdIdle() { return "idle\n"; }
+std::string formatMpdIdle() { return "idle mixer\n"; }
 
 std::string formatMpdNoIdle() { return "noidle\n"; }
 

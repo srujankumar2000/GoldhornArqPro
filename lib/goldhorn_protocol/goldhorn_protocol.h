@@ -10,6 +10,8 @@ namespace goldhorn {
 constexpr int kPresetSlotCount = 8;
 constexpr int kMasterVolMin = 0;
 constexpr int kMasterVolMax = 100;
+constexpr int kMasterStepMin = 0;
+constexpr int kMasterStepMax = 60;  // Goldhorn P2 DSPA Pro hardware VOLUME_LEVEL_MAX=60
 constexpr int kDefaultSubMin = 0;
 constexpr int kDefaultSubMax = 30;
 
@@ -93,5 +95,7 @@ DspLineKind parseDspLine(const std::string& rawLine, GoldhornDspState& state);
 
 // --- Utility ---
 std::string trimLine(const std::string& raw);
+int masterStepToMpdVol(int step);
+int mpdVolToMasterStep(int mpdVol);
 
 }  // namespace goldhorn

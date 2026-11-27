@@ -18,6 +18,10 @@ public:
 
     WifiCredentials loadWifi(const char* defaultSsid, const char* defaultPass, const char* defaultIp);
     void saveWifi(const WifiCredentials& creds);
+    void clearWifi();
+
+    std::string loadPreferredBlePeer();
+    void savePreferredBlePeer(const std::string& addr);
 };
 
 }  // namespace goldhorn

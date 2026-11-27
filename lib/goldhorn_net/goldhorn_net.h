@@ -38,10 +38,13 @@ public:
     void onDspUpdated(DspUpdatedCallback cb) { onDspUpdated_ = std::move(cb); }
 
     NetLinkState linkState() const;
+    bool hasCredentials() const { return hasCredentials_; }
+    bool authFailed() const;
+    uint8_t lastDisconnectReason() const;
     bool isWifiConnected() const { return WiFi.status() == WL_CONNECTED; }
     bool isMpdConnected() const { return mpdCmd_.connected(); }
     bool isDspConnected() const { return dspCmd_.connected(); }
-    bool isReady() const { return isWifiConnected() && isMpdConnected() && isDspConnected(); }
+    bool isReady() const { return isWifiConnected() && isMpdConnected() && mpdCmdBannerSeen_ && isDspConnected(); }
     int32_t rssi() const { return isWifiConnected() ? WiFi.RSSI() : 0; }
     String localIp() const { return isWifiConnected() ? WiFi.localIP().toString() : String("0.0.0.0"); }
     const char* hostIp() const { return hostIp_.c_str(); }
@@ -84,6 +87,7 @@ private:
     bool dspIdleArmed_ = false;
     bool dspIdleRearmPending_ = false;
     uint32_t dspIdleLastByteMs_ = 0;
+    uint32_t lastSwitchRefreshMs_ = 0;
 
     uint32_t lastWifiAttemptMs_ = 0;
     uint32_t lastSocketAttemptMs_ = 0;

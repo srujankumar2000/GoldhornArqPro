@@ -2,6 +2,7 @@
 
 #include <Wire.h>
 #include <driver/pcnt.h>
+#include <esp_sleep.h>
 #include <TouchDrvChipshine.hpp>
 #include <TouchDrvCST.hpp>
 #include "pin_config.h"
@@ -11,10 +12,10 @@ namespace {
 constexpr uint8_t kBuzzerLedcChannel = 0;
 constexpr uint32_t kDebounceMs = 25;
 constexpr uint32_t kLongPressMs = 600;
-constexpr uint32_t kDoubleTapWindowMs = 320;
+constexpr uint32_t kDoubleTapWindowMs = 250;
 constexpr uint32_t kTouchPollActiveMs = 16;   // ~60 Hz while finger is down
 constexpr uint32_t kTouchPollIdleMs   = 25;   // ~40 Hz idle (cuts I2C bus load by 25x!)
-constexpr int16_t kSwipeThresholdPx = 55;
+constexpr int16_t kSwipeThresholdPx = 52;
 constexpr int16_t kTapMaxDriftPx = 28;
 
 // LILYGO T-Encoder Pro hollow-shaft ring encoder: 2 quadrature edges per mechanical detent
@@ -239,6 +240,44 @@ void BoardHal::setBrightness(uint8_t level) {
     static_cast<Arduino_CO5300*>(gfx_)->setBrightness(level);
 }
 
+void BoardHal::powerOffDisplay() {
+    ledcWriteTone(kBuzzerLedcChannel, 0);
+    buzzerActive_ = false;
+    if (gfx_) {
+        static_cast<Arduino_CO5300*>(gfx_)->setBrightness(0);
+        gfx_->displayOff();
+        delay(20);
+    }
+    pinMode(LCD_VCI_EN, OUTPUT);
+    digitalWrite(LCD_VCI_EN, LOW);
+}
+
+float BoardHal::readChipTempC() {
+    return temperatureRead();
+}
+
+void BoardHal::enterThermalDeepSleep(uint32_t recheckSec) {
+    powerOffDisplay();
+
+    // If user is currently pressing the knob (IO0 active LOW), wait briefly for release so ext0 doesn't re-fire instantly
+    pinMode(KNOB_KEY, INPUT_PULLUP);
+    const uint32_t waitStart = millis();
+    while (digitalRead(KNOB_KEY) == LOW && static_cast<uint32_t>(millis() - waitStart) < 2000) {
+        delay(20);
+    }
+
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    // Wake if user presses knob (forced switch-on -> shows HIGH TEMP warning if still hot)
+    esp_sleep_enable_ext0_wakeup(static_cast<gpio_num_t>(KNOB_KEY), 0);
+    // Silent periodic cool-down check (wakes without turning screen on; resumes normally once cooled)
+    if (recheckSec > 0) {
+        esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(recheckSec) * 1000000ULL);
+    }
+    Serial.flush();
+    delay(40);
+    esp_deep_sleep_start();
+}
+
 int32_t BoardHal::consumeEncoderDelta() {
     int16_t curr = 0;
     pcnt_get_counter_value(kEncoderPcntUnit, &curr);
@@ -340,6 +379,12 @@ TouchState BoardHal::pollTouch() {
         if (abs(dy) >= kSwipeThresholdPx && abs(dy) > abs(dx)) {
             pendingSingleTap_ = false;
             state.gesture = (dy < 0) ? TouchGesture::SwipeUp : TouchGesture::SwipeDown;
+            return state;
+        }
+
+        if (abs(dx) >= kSwipeThresholdPx && abs(dx) >= abs(dy)) {
+            pendingSingleTap_ = false;
+            state.gesture = (dx < 0) ? TouchGesture::SwipeLeft : TouchGesture::SwipeRight;
             return state;
         }
 

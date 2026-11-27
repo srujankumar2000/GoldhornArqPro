@@ -20,29 +20,75 @@ bool beforeDeadline(uint32_t now, uint32_t deadline) {
 
 }  // namespace
 
-uint8_t ControllerSettings::activeBrightnessByte() const {
-    switch (brightness) {
-        case BrightnessPreset::Low:    return 65;
-        case BrightnessPreset::Medium: return 155;
-        case BrightnessPreset::High:
-        default:                       return 255;
-    }
-}
-
 ControllerState::ControllerState(uint32_t nowMs) : lastActivityMs_(nowMs) {
-    masterVolume_ = dsp_.masterVolume;
+    masterVolume_ = mpdVolToMasterStep(dsp_.masterVolume);
     preMuteVolume_ = std::max(1, masterVolume_);
     subVolume_ = dsp_.subVolume;
 }
 
 void ControllerState::loadSettings(const ControllerSettings& s) {
     settings_ = s;
-    if (settings_.autoDimSec != 5 && settings_.autoDimSec != 10 && settings_.autoDimSec != 15) {
+    if (settings_.autoDimSec != 0 && settings_.autoDimSec != 5 &&
+        settings_.autoDimSec != 10 && settings_.autoDimSec != 15) {
         settings_.autoDimSec = 15;
     }
     if (settings_.autoReturnSec != 5 && settings_.autoReturnSec != 10) {
         settings_.autoReturnSec = 5;
     }
+    if (static_cast<uint8_t>(settings_.afterPreset) > static_cast<uint8_t>(PresetAction::Home)) {
+        settings_.afterPreset = PresetAction::Stay;
+    }
+    if (static_cast<uint8_t>(settings_.volumeDisplay) > static_cast<uint8_t>(VolumeDisplayMode::Percent)) {
+        settings_.volumeDisplay = VolumeDisplayMode::Number;
+    }
+}
+
+ScreenId ControllerState::defaultIdleScreen() const {
+    return bleConnected_ ? ScreenId::Player : ScreenId::MasterVolume;
+}
+
+void ControllerState::setBleConnected(bool connected, uint32_t nowMs) {
+    if (bleConnected_ == connected) return;
+    bleConnected_ = connected;
+    if (!connected) {
+        media_ = MediaTrackInfo{};
+        if (screen_ == ScreenId::Player) {
+            screen_ = ScreenId::MasterVolume;
+            recordActivity(nowMs);
+        }
+    } else {
+        // When DX180 connects over Bluetooth, automatically upgrade Master Volume -> Player!
+        if (!isControlsLocked() && screen_ == ScreenId::MasterVolume) {
+            screen_ = ScreenId::Player;
+            recordActivity(nowMs);
+        }
+    }
+}
+
+void ControllerState::setBlePeers(const std::vector<BlePeerInfo>& peers) {
+    blePeers_ = peers;
+    if (blePeers_.size() > static_cast<size_t>(kMaxBlePeers)) {
+        blePeers_.resize(kMaxBlePeers);
+    }
+    const int maxRow = std::max(0, bluetoothRowCount() - 1);
+    focusedBtIdx_ = clampInt(focusedBtIdx_, 0, maxRow);
+    if (btPopupOpen_ && (btPopupPeerIdx_ < 0 || btPopupPeerIdx_ >= static_cast<int>(blePeers_.size()))) {
+        btPopupOpen_ = false;
+        btPopupPeerIdx_ = -1;
+    }
+}
+
+int ControllerState::bluetoothRowCount() const {
+    // Row 0: Bluetooth ON/OFF toggle
+    // Row 1: + Pair New Device
+    // Rows 2..2+N-1: Connected / Paired device cards (when BT enabled)
+    // Last Row: <- Back
+    const int peerRows = settings_.btEnabled ? static_cast<int>(blePeers_.size()) : 0;
+    return 2 + peerRows + 1;
+}
+
+void ControllerState::applyBleMediaMetadata(const MediaTrackInfo& info) {
+    media_ = info;
 }
 
 void ControllerState::recordActivity(uint32_t nowMs) {
@@ -77,9 +123,97 @@ bool ControllerState::isPresetBackFocused() const {
     return focusedPresetListPos_ >= static_cast<int>(slots.size());
 }
 
+void ControllerState::beginBootConnectionWait(uint32_t nowMs) {
+    connectionGating_ = true;
+    linkPhase_ = LinkPhase::BootWaiting;
+    everConnected_ = false;
+    awaitingInitialConnect_ = true;
+    wifiSetupFromSettings_ = false;
+    disconnectPending_ = false;
+    connectWaitStartMs_ = nowMs;
+    disconnectSinceMs_ = 0;
+    screen_ = ScreenId::MasterVolume;
+    masterDirty_ = false;
+    subDirty_ = false;
+    recordActivity(nowMs);
+}
+
+PendingActions ControllerState::updateLinkStatus(bool isReady, bool hasCredentials, bool authFailed,
+                                                 bool bootIntroComplete, uint32_t nowMs) {
+    PendingActions act{};
+    if (!connectionGating_ || screen_ == ScreenId::WifiSetup) {
+        return act;
+    }
+
+    if (isReady) {
+        disconnectPending_ = false;
+        awaitingInitialConnect_ = false;
+        if (linkPhase_ != LinkPhase::Connected) {
+            const bool wasBoot = (linkPhase_ == LinkPhase::BootWaiting);
+            linkPhase_ = LinkPhase::Connected;
+            everConnected_ = true;
+            recordActivity(nowMs);
+            if (wasBoot) {
+                screen_ = defaultIdleScreen();
+            }
+        }
+        return act;
+    }
+
+    // Disconnected / not ready yet
+    if (linkPhase_ == LinkPhase::BootWaiting) {
+        if (bootIntroComplete &&
+            (!hasCredentials || authFailed || elapsedSince(nowMs, connectWaitStartMs_, kConnectTimeoutMs))) {
+            recordActivity(nowMs);
+            wifiSetupFromSettings_ = false;
+            screen_ = ScreenId::WifiSetup;
+            act.enterWifiSetup = true;
+        }
+        return act;
+    }
+
+    if (linkPhase_ == LinkPhase::Connected) {
+        if (!disconnectPending_) {
+            disconnectPending_ = true;
+            disconnectSinceMs_ = nowMs;
+        } else if (elapsedSince(nowMs, disconnectSinceMs_, kDisconnectGraceMs)) {
+            linkPhase_ = LinkPhase::Reconnecting;
+            masterDirty_ = false;
+            subDirty_ = false;
+            recordActivity(nowMs);
+        }
+        return act;
+    }
+
+    // LinkPhase::Reconnecting
+    if (awaitingInitialConnect_) {
+        if (!hasCredentials || authFailed || elapsedSince(nowMs, connectWaitStartMs_, kConnectTimeoutMs)) {
+            recordActivity(nowMs);
+            wifiSetupFromSettings_ = false;
+            screen_ = ScreenId::WifiSetup;
+            act.enterWifiSetup = true;
+        }
+    }
+    return act;
+}
+
+void ControllerState::onWifiCredentialsSaved(uint32_t nowMs) {
+    recordActivity(nowMs);
+    screen_ = ScreenId::MasterVolume;
+    wifiSetupFromSettings_ = false;
+    if (connectionGating_) {
+        linkPhase_ = LinkPhase::Reconnecting;
+        awaitingInitialConnect_ = true;
+        disconnectPending_ = false;
+        connectWaitStartMs_ = nowMs;
+        masterDirty_ = false;
+        subDirty_ = false;
+    }
+}
+
 PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
     PendingActions act{};
-    if (detents == 0) return act;
+    if (detents == 0 || isControlsLocked()) return act;
 
     recordActivity(nowMs);
     if (settings_.buzzer == BuzzerMode::AllClicks) {
@@ -87,12 +221,13 @@ PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
     }
 
     switch (screen_) {
-        case ScreenId::MasterVolume: {
+        case ScreenId::MasterVolume:
+        case ScreenId::Player: {
             if (muted_) {
                 muted_ = false;
-                masterVolume_ = (detents > 0) ? clampInt(preMuteVolume_, 1, 100) : clampInt(preMuteVolume_, 1, 100);
+                masterVolume_ = clampInt(preMuteVolume_, 1, kMasterStepMax);
             }
-            const int nextVol = clampInt(masterVolume_ + static_cast<int>(detents), 1, 100);
+            const int nextVol = clampInt(masterVolume_ + static_cast<int>(detents), 1, kMasterStepMax);
             if (nextVol != masterVolume_ || !masterDirty_) {
                 masterVolume_ = nextVol;
                 preMuteVolume_ = masterVolume_;
@@ -130,6 +265,24 @@ PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
             break;
         }
 
+        case ScreenId::WifiMenu: {
+            const int count = static_cast<int>(WifiMenuItem::Count);
+            focusedWifiIdx_ = clampInt(focusedWifiIdx_ + static_cast<int>(detents), 0, count - 1);
+            break;
+        }
+
+        case ScreenId::BluetoothMenu: {
+            if (btPopupOpen_) {
+                const int count = static_cast<int>(BtPopupAction::Count);
+                btPopupIdx_ = clampInt(btPopupIdx_ + static_cast<int>(detents), 0, count - 1);
+            } else {
+                const int count = bluetoothRowCount();
+                focusedBtIdx_ = clampInt(focusedBtIdx_ + static_cast<int>(detents), 0, count - 1);
+            }
+            break;
+        }
+
+        case ScreenId::About:
         case ScreenId::WifiSetup:
             break;
     }
@@ -139,6 +292,8 @@ PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
 
 PendingActions ControllerState::onShortPress(uint32_t nowMs) {
     PendingActions act{};
+    if (isControlsLocked()) return act;
+
     recordActivity(nowMs);
 
     if (settings_.buzzer != BuzzerMode::Off) {
@@ -151,7 +306,13 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
             break;
 
         case ScreenId::SubVolume:
-            screen_ = ScreenId::MasterVolume;
+            // When Player is primary (Return To: Player + BLE connected), skip separate Master Volume!
+            screen_ = bleConnected_ ? ScreenId::Player : ScreenId::MasterVolume;
+            break;
+
+        case ScreenId::Player:
+            // Single press on Player goes straight to Subwoofer (when Player is primary), or Master Volume
+            screen_ = isPlayerPrimaryMode() ? ScreenId::SubVolume : ScreenId::MasterVolume;
             break;
 
         case ScreenId::Presets: {
@@ -164,7 +325,14 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
                 act.presetToSend = targetSlot;
                 dsp_.activePresetIndex = targetSlot;
                 dsp_.dspSwitching = true;
-                // Stay on Presets page so user sees updated active checkmark status!
+
+                if (settings_.afterPreset == PresetAction::Settings) {
+                    focusedSettingsIdx_ = static_cast<int>(SettingsItem::Presets);
+                    screen_ = ScreenId::Settings;
+                } else if (settings_.afterPreset == PresetAction::Home) {
+                    screen_ = defaultIdleScreen();
+                }
+                // PresetAction::Stay keeps user on Presets page with updated active checkmark!
             }
             break;
         }
@@ -174,11 +342,19 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
             if (item == SettingsItem::Presets) {
                 syncFocusedPresetToActive();
                 screen_ = ScreenId::Presets;
+            } else if (item == SettingsItem::WifiMenu) {
+                focusedWifiIdx_ = 0;
+                screen_ = ScreenId::WifiMenu;
+            } else if (item == SettingsItem::BluetoothMenu) {
+                focusedBtIdx_ = 0;
+                btPopupOpen_ = false;
+                btPopupIdx_ = 0;
+                btPopupPeerIdx_ = -1;
+                screen_ = ScreenId::BluetoothMenu;
+            } else if (item == SettingsItem::About) {
+                screen_ = ScreenId::About;
             } else if (item == SettingsItem::Back) {
-                screen_ = ScreenId::MasterVolume;
-            } else if (item == SettingsItem::WifiSetup) {
-                screen_ = ScreenId::WifiSetup;
-                act.enterWifiSetup = true;
+                screen_ = defaultIdleScreen();
             } else if (item == SettingsItem::Reboot) {
                 act.rebootDevice = true;
             } else {
@@ -187,9 +363,117 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
             break;
         }
 
-        case ScreenId::WifiSetup:
+        case ScreenId::WifiMenu: {
+            const auto item = focusedWifiMenuItem();
+            if (item == WifiMenuItem::SetupQr) {
+                wifiSetupFromSettings_ = true;
+                screen_ = ScreenId::WifiSetup;
+                act.enterWifiSetup = true;
+            } else if (item == WifiMenuItem::Reconnect) {
+                act.reconnectWifi = true;
+            } else if (item == WifiMenuItem::ResetWifi) {
+                wifiSetupFromSettings_ = false;
+                everConnected_ = false;
+                screen_ = ScreenId::WifiSetup;
+                act.resetWifi = true;
+                act.enterWifiSetup = true;
+            } else if (item == WifiMenuItem::Back) {
+                focusedSettingsIdx_ = static_cast<int>(SettingsItem::WifiMenu);
+                screen_ = ScreenId::Settings;
+            }
+            break;
+        }
+
+        case ScreenId::BluetoothMenu: {
+            if (btPopupOpen_) {
+                const auto popupAct = focusedBtPopupAction();
+                const int pIdx = btPopupPeerIdx_;
+                btPopupOpen_ = false;
+                btPopupPeerIdx_ = -1;
+
+                if (pIdx >= 0 && pIdx < static_cast<int>(blePeers_.size())) {
+                    const auto peer = blePeers_[pIdx];
+                    if (popupAct == BtPopupAction::Primary) {
+                        if (peer.connected) {
+                            bleConnected_ = false;
+                            media_ = MediaTrackInfo{};
+                            act.btDisconnect = true;
+                        } else {
+                            // Switching to a chosen Saved device disconnects any active peer first
+                            bleConnected_ = false;
+                            media_ = MediaTrackInfo{};
+                            act.btReconnect = true;
+                            act.btTargetAddr = peer.addr;
+                        }
+                    } else if (popupAct == BtPopupAction::Forget) {
+                        if (peer.connected) {
+                            bleConnected_ = false;
+                            media_ = MediaTrackInfo{};
+                        }
+                        act.btForget = true;
+                        act.btTargetAddr = peer.addr;
+                        blePeers_.erase(blePeers_.begin() + pIdx);
+                        focusedBtIdx_ = clampInt(focusedBtIdx_, 0, std::max(0, bluetoothRowCount() - 1));
+                    }
+                }
+                break;
+            }
+
+            const int peerRows = settings_.btEnabled ? static_cast<int>(blePeers_.size()) : 0;
+            const int backRow = 2 + peerRows;
+            if (focusedBtIdx_ == 0) {
+                // Toggle Bluetooth Master Switch ON <-> OFF
+                settings_.btEnabled = !settings_.btEnabled;
+                act.settingsChanged = true;
+                act.btSetEnabled = true;
+                act.btEnabledValue = settings_.btEnabled;
+                if (!settings_.btEnabled) {
+                    bleConnected_ = false;
+                    media_ = MediaTrackInfo{};
+                }
+            } else if (focusedBtIdx_ == 1) {
+                // + Pair New Device (auto-enables BT if OFF!)
+                if (!settings_.btEnabled) {
+                    settings_.btEnabled = true;
+                    act.settingsChanged = true;
+                    act.btSetEnabled = true;
+                    act.btEnabledValue = true;
+                }
+                bleConnected_ = false;
+                media_ = MediaTrackInfo{};
+                act.btStartPairing = true;
+            } else if (focusedBtIdx_ >= 2 && focusedBtIdx_ < backRow) {
+                // Open Disconnect / Connect + Forget popup for selected device
+                btPopupPeerIdx_ = focusedBtIdx_ - 2;
+                btPopupIdx_ = 0;
+                btPopupOpen_ = true;
+            } else {
+                // Back row -> exit Bluetooth sub-page
+                act.btStopPairing = true;
+                focusedSettingsIdx_ = static_cast<int>(SettingsItem::BluetoothMenu);
+                screen_ = ScreenId::Settings;
+            }
+            break;
+        }
+
+        case ScreenId::About:
+            focusedSettingsIdx_ = static_cast<int>(SettingsItem::About);
             screen_ = ScreenId::Settings;
+            break;
+
+        case ScreenId::WifiSetup:
             act.exitWifiSetup = true;
+            if (connectionGating_) {
+                screen_ = wifiSetupFromSettings_ ? ScreenId::WifiMenu : defaultIdleScreen();
+                linkPhase_ = LinkPhase::Reconnecting;
+                awaitingInitialConnect_ = !everConnected_;
+                disconnectPending_ = false;
+                connectWaitStartMs_ = nowMs;
+                wifiSetupFromSettings_ = false;
+            } else {
+                screen_ = wifiSetupFromSettings_ ? ScreenId::WifiMenu : ScreenId::Settings;
+                wifiSetupFromSettings_ = false;
+            }
             break;
     }
 
@@ -204,11 +488,41 @@ PendingActions ControllerState::onLongPress(uint32_t nowMs) {
         act.playModeBeep = true;
     }
 
+    if (isControlsLocked()) {
+        // Long press during Boot or Reconnecting overlay jumps straight into Wi-Fi Setup QR!
+        wifiSetupFromSettings_ = false;
+        screen_ = ScreenId::WifiSetup;
+        act.enterWifiSetup = true;
+        return act;
+    }
+
     if (screen_ == ScreenId::WifiSetup) {
-        screen_ = ScreenId::MasterVolume;
         act.exitWifiSetup = true;
+        screen_ = defaultIdleScreen();
+        if (connectionGating_) {
+            linkPhase_ = LinkPhase::Reconnecting;
+            awaitingInitialConnect_ = !everConnected_;
+            disconnectPending_ = false;
+            connectWaitStartMs_ = nowMs;
+            wifiSetupFromSettings_ = false;
+        }
+    } else if (screen_ == ScreenId::WifiMenu) {
+        focusedSettingsIdx_ = static_cast<int>(SettingsItem::WifiMenu);
+        screen_ = ScreenId::Settings;
+    } else if (screen_ == ScreenId::BluetoothMenu) {
+        if (btPopupOpen_) {
+            btPopupOpen_ = false;
+            btPopupPeerIdx_ = -1;
+        } else {
+            act.btStopPairing = true;
+            focusedSettingsIdx_ = static_cast<int>(SettingsItem::BluetoothMenu);
+            screen_ = ScreenId::Settings;
+        }
+    } else if (screen_ == ScreenId::About) {
+        focusedSettingsIdx_ = static_cast<int>(SettingsItem::About);
+        screen_ = ScreenId::Settings;
     } else if (screen_ == ScreenId::Settings) {
-        screen_ = ScreenId::MasterVolume;
+        screen_ = defaultIdleScreen();
     } else {
         focusedSettingsIdx_ = 0;
         screen_ = ScreenId::Settings;
@@ -218,9 +532,10 @@ PendingActions ControllerState::onLongPress(uint32_t nowMs) {
 
 PendingActions ControllerState::onDoubleTap(uint32_t nowMs) {
     PendingActions act{};
+    if (isControlsLocked()) return act;
     recordActivity(nowMs);
 
-    if (screen_ != ScreenId::MasterVolume) {
+    if (screen_ != ScreenId::MasterVolume && screen_ != ScreenId::Player) {
         return act;
     }
 
@@ -239,10 +554,10 @@ PendingActions ControllerState::onDoubleTap(uint32_t nowMs) {
         masterEchoGuardUntilMs_ = nowMs + kEchoGuardMs;
     } else {
         muted_ = false;
-        masterVolume_ = clampInt(preMuteVolume_, 1, 100);
+        masterVolume_ = clampInt(preMuteVolume_, 1, kMasterStepMax);
         masterDirty_ = false;
         act.sendMasterVol = true;
-        act.masterVolToSend = masterVolume_;
+        act.masterVolToSend = masterStepToMpdVol(masterVolume_);
         masterEchoGuardUntilMs_ = nowMs + kEchoGuardMs;
     }
 
@@ -251,12 +566,15 @@ PendingActions ControllerState::onDoubleTap(uint32_t nowMs) {
 
 PendingActions ControllerState::onSwipeDown(uint32_t nowMs) {
     PendingActions act{};
-    // Touch disabled on Settings and Presets (rotary wheel + press only)
-    if (screen_ == ScreenId::Settings || screen_ == ScreenId::Presets) {
+    if (isControlsLocked()) return act;
+    // Touch disabled on Settings, Presets, Wi-Fi and Bluetooth menus (rotary wheel + press only)
+    if (screen_ == ScreenId::Settings || screen_ == ScreenId::Presets ||
+        screen_ == ScreenId::WifiMenu || screen_ == ScreenId::BluetoothMenu ||
+        screen_ == ScreenId::About) {
         return act;
     }
     recordActivity(nowMs);
-    if (screen_ == ScreenId::MasterVolume || screen_ == ScreenId::SubVolume) {
+    if (screen_ == ScreenId::MasterVolume || screen_ == ScreenId::SubVolume || screen_ == ScreenId::Player) {
         if (settings_.buzzer != BuzzerMode::Off) {
             act.playModeBeep = true;
         }
@@ -267,8 +585,59 @@ PendingActions ControllerState::onSwipeDown(uint32_t nowMs) {
     return act;
 }
 
+PendingActions ControllerState::onSwipeLeft(uint32_t nowMs) {
+    // Swipe from right -> left triggers Next Track on Player screen
+    return onMediaNext(nowMs);
+}
+
+PendingActions ControllerState::onSwipeRight(uint32_t nowMs) {
+    // Swipe from left -> right triggers Previous Track on Player screen
+    return onMediaPrev(nowMs);
+}
+
+PendingActions ControllerState::onMediaPlayPause(uint32_t nowMs) {
+    PendingActions act{};
+    if (isControlsLocked() || screen_ != ScreenId::Player || !bleConnected_) return act;
+    recordActivity(nowMs);
+    if (settings_.buzzer != BuzzerMode::Off) {
+        act.playModeBeep = true;
+    }
+    act.sendMediaPlayPause = true;
+    // Only flip Play/Pause icon state when an authoritative 2-way source/companion is active;
+    // for 1-way BLE HID devices (like DX180 without companion), UI shows combined Play/Pause icon!
+    if (media_.hasLiveState) {
+        media_.playback = (media_.playback == MediaPlaybackState::Playing)
+                              ? MediaPlaybackState::Paused
+                              : MediaPlaybackState::Playing;
+    }
+    return act;
+}
+
+PendingActions ControllerState::onMediaNext(uint32_t nowMs) {
+    PendingActions act{};
+    if (isControlsLocked() || screen_ != ScreenId::Player || !bleConnected_) return act;
+    recordActivity(nowMs);
+    if (settings_.buzzer != BuzzerMode::Off) {
+        act.playModeBeep = true;
+    }
+    act.sendMediaNext = true;
+    return act;
+}
+
+PendingActions ControllerState::onMediaPrev(uint32_t nowMs) {
+    PendingActions act{};
+    if (isControlsLocked() || screen_ != ScreenId::Player || !bleConnected_) return act;
+    recordActivity(nowMs);
+    if (settings_.buzzer != BuzzerMode::Off) {
+        act.playModeBeep = true;
+    }
+    act.sendMediaPrev = true;
+    return act;
+}
+
 PendingActions ControllerState::onSettingsIconTap(uint32_t nowMs) {
     PendingActions act{};
+    if (isControlsLocked()) return act;
     recordActivity(nowMs);
     if (screen_ != ScreenId::Settings) {
         if (settings_.buzzer != BuzzerMode::Off) {
@@ -283,38 +652,46 @@ PendingActions ControllerState::onSettingsIconTap(uint32_t nowMs) {
 void ControllerState::closeWifiSetup(uint32_t nowMs) {
     recordActivity(nowMs);
     if (screen_ == ScreenId::WifiSetup) {
-        screen_ = ScreenId::MasterVolume;
+        screen_ = defaultIdleScreen();
     }
 }
 
 PendingActions ControllerState::tick(uint32_t nowMs) {
     PendingActions act{};
 
-    // 1. Flush coalesced Master Volume after ~60ms
-    if (masterDirty_ && elapsedSince(nowMs, masterDirtySinceMs_, kCoalesceDelayMs)) {
+    const bool locked = isControlsLocked();
+
+    // 1. Flush coalesced Master Volume after ~60ms (only when controls are unlocked)
+    if (!locked && masterDirty_ && elapsedSince(nowMs, masterDirtySinceMs_, kCoalesceDelayMs)) {
         masterDirty_ = false;
         act.sendMasterVol = true;
-        act.masterVolToSend = muted_ ? 0 : masterVolume_;
+        act.masterVolToSend = muted_ ? 0 : masterStepToMpdVol(masterVolume_);
         masterEchoGuardUntilMs_ = nowMs + kEchoGuardMs;
     }
 
-    // 2. Flush coalesced Sub Volume after ~60ms
-    if (subDirty_ && elapsedSince(nowMs, subDirtySinceMs_, kCoalesceDelayMs)) {
+    // 2. Flush coalesced Sub Volume after ~60ms (only when controls are unlocked)
+    if (!locked && subDirty_ && elapsedSince(nowMs, subDirtySinceMs_, kCoalesceDelayMs)) {
         subDirty_ = false;
         act.sendSubVol = true;
         act.subVolToSend = subVolume_;
         subEchoGuardUntilMs_ = nowMs + kEchoGuardMs;
     }
 
-    // 3. Auto-return from Sub / Presets back to Master Volume
-    if (settings_.autoReturnSec > 0 &&
-        (screen_ == ScreenId::SubVolume || screen_ == ScreenId::Presets) &&
+    // 3. Auto-return to Home (Master Volume) or Player (if Return To == Player && BLE connected)
+    const ScreenId returnTarget = defaultIdleScreen();
+    const bool isAutoReturnable = (screen_ == ScreenId::MasterVolume ||
+                                   screen_ == ScreenId::SubVolume ||
+                                   screen_ == ScreenId::Player ||
+                                   screen_ == ScreenId::Presets);
+    if (!locked && settings_.autoReturnSec > 0 && isAutoReturnable && screen_ != returnTarget &&
         elapsedSince(nowMs, lastActivityMs_, static_cast<uint32_t>(settings_.autoReturnSec) * 1000u)) {
-        screen_ = ScreenId::MasterVolume;
+        screen_ = returnTarget;
     }
 
-    // 4. Night-driving idle auto-dim (never dim while user is scanning the Wi-Fi QR code!)
-    if (screen_ != ScreenId::WifiSetup && settings_.autoDimSec > 0 && !dimmed_ &&
+    // 4. Night-driving idle auto-dim (never dim during Boot wait or QR Setup!)
+    if (screen_ != ScreenId::WifiSetup &&
+        (!connectionGating_ || linkPhase_ != LinkPhase::BootWaiting) &&
+        settings_.autoDimSec > 0 && !dimmed_ &&
         elapsedSince(nowMs, lastActivityMs_, static_cast<uint32_t>(settings_.autoDimSec) * 1000u)) {
         dimmed_ = true;
     }
@@ -331,11 +708,12 @@ void ControllerState::applyRemoteMasterVolume(int vol, bool mutedFlag, uint32_t 
         return;
     }
 
-    if (dsp_.masterVolume == 0 || mutedFlag) {
+    const int step = mpdVolToMasterStep(dsp_.masterVolume);
+    if (step == 0 || mutedFlag) {
         muted_ = true;
     } else {
         muted_ = false;
-        masterVolume_ = dsp_.masterVolume;
+        masterVolume_ = step;
         preMuteVolume_ = masterVolume_;
     }
 }
@@ -382,13 +760,16 @@ void ControllerState::cycleSettingItem(SettingsItem item, int dir, PendingAction
             break;
         }
         case SettingsItem::AutoDim: {
-            // Cycle: 5s -> 10s -> 15s -> 5s
-            constexpr uint16_t kOpts[] = {5, 10, 15};
+            // Cycle: Off (0) -> 5s -> 10s -> 15s -> Off
+            constexpr uint16_t kOpts[] = {0, 5, 10, 15};
             size_t idx = 0;
-            for (size_t i = 0; i < 3; ++i) {
+            for (size_t i = 0; i < 4; ++i) {
                 if (kOpts[i] == settings_.autoDimSec) { idx = i; break; }
             }
-            settings_.autoDimSec = kOpts[(idx + 1) % 3];
+            settings_.autoDimSec = kOpts[(idx + 1) % 4];
+            if (settings_.autoDimSec == 0) {
+                dimmed_ = false;
+            }
             act.settingsChanged = true;
             break;
         }
@@ -398,9 +779,25 @@ void ControllerState::cycleSettingItem(SettingsItem item, int dir, PendingAction
             act.settingsChanged = true;
             break;
         }
+        case SettingsItem::VolumeDisplay: {
+            // Toggle: Number (default) <-> Percent
+            settings_.volumeDisplay = (settings_.volumeDisplay == VolumeDisplayMode::Number)
+                                          ? VolumeDisplayMode::Percent
+                                          : VolumeDisplayMode::Number;
+            act.settingsChanged = true;
+            break;
+        }
+        case SettingsItem::AfterPreset: {
+            // Cycle: Stay -> Settings -> Home -> Stay
+            const uint8_t next = (static_cast<uint8_t>(settings_.afterPreset) + 1) % 3;
+            settings_.afterPreset = static_cast<PresetAction>(next);
+            act.settingsChanged = true;
+            break;
+        }
         case SettingsItem::Presets:
-        case SettingsItem::WifiSetup:
-        case SettingsItem::DeviceInfo:
+        case SettingsItem::WifiMenu:
+        case SettingsItem::BluetoothMenu:
+        case SettingsItem::About:
         case SettingsItem::Reboot:
         case SettingsItem::Back:
         case SettingsItem::Count:

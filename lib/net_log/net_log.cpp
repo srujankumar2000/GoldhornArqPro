@@ -1,6 +1,8 @@
 #include "net_log.h"
 
 #include <LittleFS.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include <cstdio>
 
 namespace goldhorn {
@@ -14,13 +16,26 @@ constexpr size_t kRamFlushThreshold = 512;
 constexpr uint32_t kFlushIntervalMs = 3000;
 
 bool gMounted = false;
+volatile bool gHasPendingLog = false;
 String gRamBuf;
 uint32_t gLastFlushMs = 0;
+SemaphoreHandle_t gBufMutex = nullptr;
+
+bool lockBuf(TickType_t ticks = pdMS_TO_TICKS(15)) {
+    return gBufMutex && xSemaphoreTake(gBufMutex, ticks) == pdTRUE;
+}
+
+void unlockBuf() {
+    if (gBufMutex) xSemaphoreGive(gBufMutex);
+}
 
 }  // namespace
 
 bool NetLog::begin() {
     if (gMounted) return true;
+    if (!gBufMutex) {
+        gBufMutex = xSemaphoreCreateMutex();
+    }
     gRamBuf.reserve(1024);
 
     if (!LittleFS.begin(true /* formatOnFail */)) {
@@ -57,16 +72,16 @@ void NetLog::logLine(const char* tag, const char* msg) {
 
     if (!gMounted) return;
 
-    // Cap RAM buffer if flash is busy so memory never grows unbounded
-    if (gRamBuf.length() > 4096) {
-        gRamBuf.remove(0, 1024);
-    }
-    gRamBuf += prefix;
-    if (msg) gRamBuf += msg;
-    gRamBuf += '\n';
-
-    if (gRamBuf.length() >= kRamFlushThreshold) {
-        flushNow();
+    // Thread-safe RAM append (safe from Wi-Fi sys_evt on Core 0 and main loop on Core 1; never stalls on flash!)
+    if (lockBuf()) {
+        if (gRamBuf.length() > 4096) {
+            gRamBuf.remove(0, 1024);
+        }
+        gRamBuf += prefix;
+        if (msg) gRamBuf += msg;
+        gRamBuf += '\n';
+        gHasPendingLog = true;
+        unlockBuf();
     }
 }
 
@@ -80,8 +95,15 @@ void NetLog::logf(const char* tag, const char* fmt, ...) {
 }
 
 void NetLog::loop() {
-    if (!gMounted || gRamBuf.length() == 0) return;
-    if (static_cast<uint32_t>(millis() - gLastFlushMs) >= kFlushIntervalMs) {
+    if (!gMounted || !gHasPendingLog) return;
+    size_t pending = 0;
+    if (lockBuf(0)) {
+        pending = gRamBuf.length();
+        gHasPendingLog = (pending > 0);
+        unlockBuf();
+    }
+    if (pending == 0) return;
+    if (pending >= kRamFlushThreshold || static_cast<uint32_t>(millis() - gLastFlushMs) >= kFlushIntervalMs) {
         flushNow();
     }
 }
@@ -101,7 +123,18 @@ void NetLog::rotateIfNeeded() {
 }
 
 void NetLog::flushNow() {
-    if (!gMounted || gRamBuf.length() == 0) return;
+    if (!gMounted) return;
+    String batch;
+    if (lockBuf(pdMS_TO_TICKS(50))) {
+        if (gRamBuf.length() > 0) {
+            batch = gRamBuf;
+            gRamBuf.clear();
+        }
+        gHasPendingLog = false;
+        unlockBuf();
+    }
+    if (batch.length() == 0) return;
+
     gLastFlushMs = millis();
 
     rotateIfNeeded();
@@ -110,14 +143,17 @@ void NetLog::flushNow() {
         Serial.println("[LOG] WARN: Failed to open /wifi.log for append");
         return;
     }
-    f.print(gRamBuf);
+    f.print(batch);
     f.close();
-    gRamBuf.clear();
 }
 
 size_t NetLog::totalBytes() {
     if (!gMounted) return 0;
-    size_t total = gRamBuf.length();
+    size_t total = 0;
+    if (lockBuf()) {
+        total = gRamBuf.length();
+        unlockBuf();
+    }
     if (LittleFS.exists(kPrevPath)) {
         File f = LittleFS.open(kPrevPath, "r");
         if (f) { total += f.size(); f.close(); }
@@ -177,7 +213,10 @@ String NetLog::readAll() {
 }
 
 void NetLog::clear() {
-    gRamBuf.clear();
+    if (lockBuf()) {
+        gRamBuf.clear();
+        unlockBuf();
+    }
     if (!gMounted) return;
     if (LittleFS.exists(kCurPath)) LittleFS.remove(kCurPath);
     if (LittleFS.exists(kPrevPath)) LittleFS.remove(kPrevPath);

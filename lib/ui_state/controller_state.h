@@ -77,6 +77,7 @@ enum class SettingsItem : uint8_t {
     AfterPreset,
     About,
     Reboot,
+    FactoryReset,
     Back,
     Count,
 };
@@ -86,6 +87,7 @@ enum class WifiMenuItem : uint8_t {
     Reconnect,
     ResetWifi,
     Back,
+    Home,
     Count,
 };
 
@@ -145,6 +147,7 @@ struct PendingActions {
     bool btForget = false;
     std::string btTargetAddr;
     bool rebootDevice = false;
+    bool factoryReset = false;
     bool playClickBeep = false;
     bool playModeBeep = false;
     bool playMuteBeep = false;
@@ -156,6 +159,7 @@ public:
     static constexpr uint32_t kEchoGuardMs = 750;
     static constexpr uint32_t kConnectTimeoutMs = 30000;
     static constexpr uint32_t kDisconnectGraceMs = 2500;
+    static constexpr uint32_t kPresetSwitchTimeoutMs = 8000;
 
     explicit ControllerState(uint32_t nowMs = 0);
 
@@ -177,6 +181,8 @@ public:
     PendingActions onMediaNext(uint32_t nowMs);
     PendingActions onMediaPrev(uint32_t nowMs);
     PendingActions onSettingsIconTap(uint32_t nowMs);
+    bool onWakeTap(uint32_t nowMs);  // Wakes from auto-dim on any screen; returns true if consumed
+    void resetIdleTimer(uint32_t nowMs) { recordActivity(nowMs); }
     void closeWifiSetup(uint32_t nowMs);
 
     // Bluetooth media connection, bonded peer list & optional companion metadata updates
@@ -225,10 +231,14 @@ public:
     int focusedPresetListPos() const { return focusedPresetListPos_; }
     int focusedPresetSlotIndex() const;
     bool isPresetBackFocused() const;
-    bool isPresetSwitching() const { return dsp_.dspSwitching; }
+    bool isPresetHomeFocused() const;
+    bool isPresetSwitching() const { return dsp_.dspSwitching || presetSwitchPending_; }
+    int pendingPresetSlot() const { return presetSwitchPending_ ? pendingPresetSlot_ : -1; }
     const GoldhornDspState& dspState() const { return dsp_; }
 
     SettingsItem focusedSettingsItem() const { return static_cast<SettingsItem>(focusedSettingsIdx_); }
+    bool isFactoryResetPopupOpen() const { return factoryResetPopupOpen_; }
+    int factoryResetPopupIndex() const { return factoryResetPopupIdx_; }
     WifiMenuItem focusedWifiMenuItem() const { return static_cast<WifiMenuItem>(focusedWifiIdx_); }
     int focusedBluetoothRow() const { return focusedBtIdx_; }
     int bluetoothRowCount() const;
@@ -255,6 +265,8 @@ private:
 
     int focusedPresetListPos_ = 0;
     int focusedSettingsIdx_ = 0;
+    bool factoryResetPopupOpen_ = false;
+    int factoryResetPopupIdx_ = 0;  // 0 = Cancel (safe default), 1 = Confirm Reset
     int focusedWifiIdx_ = 0;
     int focusedBtIdx_ = 0;
     bool btPopupOpen_ = false;
@@ -269,6 +281,12 @@ private:
     bool subDirty_ = false;
     uint32_t subDirtySinceMs_ = 0;
     uint32_t subEchoGuardUntilMs_ = 0;
+
+    // Preset switch confirmation lock (blocks Presets UI until DSP confirms)
+    bool presetSwitchPending_ = false;
+    bool presetSwitchAcked_ = false;
+    int pendingPresetSlot_ = -1;
+    uint32_t presetSwitchStartedMs_ = 0;
 
     // Idle timers
     uint32_t lastActivityMs_ = 0;

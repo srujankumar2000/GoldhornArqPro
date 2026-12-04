@@ -43,61 +43,78 @@ void ArqUi::buildPresetsLayer() {
     lv_label_set_text(presetUpChev_, LV_SYMBOL_UP);
     lv_obj_align(presetUpChev_, LV_ALIGN_TOP_MID, 0, 74);
 
-    presetsList_ = lv_obj_create(presetsLayer_);
+    // Opaque cover box [36..341, 82..329] contains list's (+5px, 2px-rounded) scroll dirty area -> skips bezel redraw
+    lv_obj_t* presetsBg = lv_obj_create(presetsLayer_);
+    lv_obj_remove_style_all(presetsBg);
+    lv_obj_set_size(presetsBg, 306, 248);
+    lv_obj_set_style_bg_color(presetsBg, lv_color_hex(kColBlack), 0);
+    lv_obj_set_style_bg_opa(presetsBg, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(presetsBg, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(presetsBg, LV_ALIGN_CENTER, -6, 11);
+    lv_obj_move_background(presetsBg);
+
+    presetsList_ = lv_obj_create(presetsBg);
     lv_obj_remove_style_all(presetsList_);
     lv_obj_set_size(presetsList_, 294, 236);
-    lv_obj_align(presetsList_, LV_ALIGN_CENTER, -6, 11);  // Even-aligned [42..335, 88..323] -> LV_COVER_RES_COVER!
+    lv_obj_center(presetsList_);
     lv_obj_set_style_bg_color(presetsList_, lv_color_hex(kColBlack), 0);
     lv_obj_set_style_bg_opa(presetsList_, LV_OPA_COVER, 0);
     lv_obj_set_layout(presetsList_, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(presetsList_, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(presetsList_, 8, 0);
+    lv_obj_set_style_pad_row(presetsList_, 6, 0);
     lv_obj_set_style_pad_ver(presetsList_, 2, 0);
     lv_obj_set_scrollbar_mode(presetsList_, LV_SCROLLBAR_MODE_OFF);
 
     for (int i = 0; i < kPresetSlotCount; ++i) {
         lv_obj_t* row = lv_obj_create(presetsList_);
         lv_obj_remove_style_all(row);
-        lv_obj_set_size(row, 292, 52);
+        lv_obj_set_size(row, 292, 54);
         styleCardIdle(row, 16);
         lv_obj_set_style_pad_hor(row, 14, 0);
         lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
 
-        lv_obj_t* numLbl = lv_label_create(row);
-        lv_obj_set_style_text_font(numLbl, &lv_font_montserrat_20, 0);
-        lv_obj_set_style_text_color(numLbl, lv_color_hex(kColMutedText), 0);
-        lv_obj_align(numLbl, LV_ALIGN_LEFT_MID, 0, 0);
-
         lv_obj_t* nameLbl = lv_label_create(row);
-        lv_obj_set_style_text_font(nameLbl, &lv_font_montserrat_22, 0);
+        lv_obj_set_style_text_font(nameLbl, &lv_font_montserrat_26, 0);
         lv_obj_set_style_text_color(nameLbl, lv_color_hex(kColWhite), 0);
-        lv_obj_set_width(nameLbl, 194);
+        lv_obj_set_width(nameLbl, 232);
         lv_label_set_long_mode(nameLbl, LV_LABEL_LONG_DOT);
-        lv_obj_align(nameLbl, LV_ALIGN_LEFT_MID, 38, 0);
+        lv_obj_align(nameLbl, LV_ALIGN_LEFT_MID, 2, 0);
 
         lv_obj_t* chkLbl = lv_label_create(row);
-        lv_obj_set_style_text_font(chkLbl, &lv_font_montserrat_22, 0);
+        lv_obj_set_style_text_font(chkLbl, &lv_font_montserrat_24, 0);
         lv_obj_set_style_text_color(chkLbl, lv_color_hex(kColWhite), 0);
         lv_obj_align(chkLbl, LV_ALIGN_RIGHT_MID, 0, 0);
 
         presetRows_[i] = row;
-        presetNumLabels_[i] = numLbl;
         presetNameLabels_[i] = nameLbl;
         presetCheckLabels_[i] = chkLbl;
     }
 
     presetBackRow_ = lv_obj_create(presetsList_);
     lv_obj_remove_style_all(presetBackRow_);
-    lv_obj_set_size(presetBackRow_, 292, 52);
+    lv_obj_set_size(presetBackRow_, 292, 54);
     styleCardIdle(presetBackRow_, 16);
     lv_obj_set_style_pad_hor(presetBackRow_, 14, 0);
     lv_obj_clear_flag(presetBackRow_, LV_OBJ_FLAG_SCROLLABLE);
 
     presetBackLabel_ = lv_label_create(presetBackRow_);
-    lv_obj_set_style_text_font(presetBackLabel_, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_font(presetBackLabel_, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(presetBackLabel_, lv_color_hex(kColRaceRed), 0);
     lv_label_set_text(presetBackLabel_, LV_SYMBOL_LEFT "  Back");
     lv_obj_align(presetBackLabel_, LV_ALIGN_LEFT_MID, 2, 0);
+
+    presetHomeRow_ = lv_obj_create(presetsList_);
+    lv_obj_remove_style_all(presetHomeRow_);
+    lv_obj_set_size(presetHomeRow_, 292, 54);
+    styleCardIdle(presetHomeRow_, 16);
+    lv_obj_set_style_pad_hor(presetHomeRow_, 14, 0);
+    lv_obj_clear_flag(presetHomeRow_, LV_OBJ_FLAG_SCROLLABLE);
+
+    presetHomeLabel_ = lv_label_create(presetHomeRow_);
+    lv_obj_set_style_text_font(presetHomeLabel_, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(presetHomeLabel_, lv_color_hex(kColSilver), 0);
+    lv_label_set_text(presetHomeLabel_, LV_SYMBOL_HOME "  Home");
+    lv_obj_align(presetHomeLabel_, LV_ALIGN_LEFT_MID, 2, 0);
 
     presetDownChev_ = lv_label_create(presetsLayer_);
     lv_obj_set_style_text_font(presetDownChev_, &lv_font_montserrat_16, 0);
@@ -106,12 +123,44 @@ void ArqUi::buildPresetsLayer() {
     lv_obj_align(presetDownChev_, LV_ALIGN_BOTTOM_MID, 0, -24);
 
     presetScrollThumb_ = createScrollbarThumb(presetsLayer_, 10);
+
+    // Centered loading pill shown over Presets list while awaiting DSP switch confirmation
+    presetLoadingPill_ = lv_obj_create(presetsLayer_);
+    lv_obj_remove_style_all(presetLoadingPill_);
+    lv_obj_set_size(presetLoadingPill_, 268, 86);
+    lv_obj_center(presetLoadingPill_);
+    lv_obj_set_style_radius(presetLoadingPill_, 18, 0);
+    lv_obj_set_style_bg_color(presetLoadingPill_, lv_color_hex(0x0D0F14), 0);
+    lv_obj_set_style_bg_opa(presetLoadingPill_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(presetLoadingPill_, lv_color_hex(kColRaceRed), 0);
+    lv_obj_set_style_border_width(presetLoadingPill_, 2, 0);
+    lv_obj_set_style_border_opa(presetLoadingPill_, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(presetLoadingPill_, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(presetLoadingPill_, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t* loadTitle = lv_label_create(presetLoadingPill_);
+    lv_obj_set_style_text_font(loadTitle, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(loadTitle, lv_color_hex(kColSilver), 0);
+    lv_obj_set_style_text_letter_space(loadTitle, 1, 0);
+    lv_label_set_text(loadTitle, "LOADING PRESET...");
+    lv_obj_align(loadTitle, LV_ALIGN_TOP_MID, 0, 14);
+
+    presetLoadingName_ = lv_label_create(presetLoadingPill_);
+    lv_obj_set_style_text_font(presetLoadingName_, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(presetLoadingName_, lv_color_hex(kColWhite), 0);
+    lv_obj_set_width(presetLoadingName_, 240);
+    lv_label_set_long_mode(presetLoadingName_, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(presetLoadingName_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(presetLoadingName_, "");
+    lv_obj_align(presetLoadingName_, LV_ALIGN_BOTTOM_MID, 0, -14);
 }
 
 void ArqUi::updatePresets(const ControllerState& ctrl) {
     const auto& dsp = ctrl.dspState();
     const int focusedPos = ctrl.focusedPresetListPos();
     const int activeSlot = ctrl.activePresetIndex();
+    const bool switching = ctrl.isPresetSwitching();
+    const int pendingSlot = ctrl.pendingPresetSlot();
 
     // Zero-allocation stack array + FNV-1a hash (no std::vector heap alloc on 1 Hz idle ticks)
     int slots[kPresetSlotCount];
@@ -119,6 +168,8 @@ void ArqUi::updatePresets(const ControllerState& ctrl) {
     Fnv1a hash;
     hash.mix(static_cast<uint32_t>(focusedPos + 10));
     hash.mix(static_cast<uint32_t>(activeSlot + 10));
+    hash.mix(switching ? 1u : 0u);
+    hash.mix(static_cast<uint32_t>(pendingSlot + 10));
     for (int i = 0; i < kPresetSlotCount; ++i) {
         if (dsp.presets[i].status != PresetSlotStatus::Empty) {
             slots[slotCount++] = i;
@@ -139,23 +190,30 @@ void ArqUi::updatePresets(const ControllerState& ctrl) {
             const int slotIdx = slots[i];
             const bool isFocused = (i == focusedPos);
             const bool isActive = (slotIdx == activeSlot);
+            const bool isPending = switching && (slotIdx == pendingSlot);
 
             lv_obj_clear_flag(presetRows_[i], LV_OBJ_FLAG_HIDDEN);
             if (isFocused) styleCardFocusRed(presetRows_[i], 16);
             else styleCardIdle(presetRows_[i], 16);
 
-            char numBuf[8];
-            snprintf(numBuf, sizeof(numBuf), "%02d", slotIdx + 1);
-            lv_label_set_text(presetNumLabels_[i], numBuf);
-            lv_obj_set_style_text_color(presetNumLabels_[i], lv_color_hex(isFocused ? kColWhite : kColMutedText), 0);
-
             lv_label_set_text(presetNameLabels_[i], dsp.displayPresetName(slotIdx).c_str());
             lv_obj_set_style_text_color(presetNameLabels_[i], lv_color_hex(isFocused ? kColWhite : kColSilver), 0);
 
-            lv_label_set_text(presetCheckLabels_[i], isActive ? LV_SYMBOL_OK : "");
+            lv_label_set_text(presetCheckLabels_[i], isPending ? "..." : (isActive ? LV_SYMBOL_OK : ""));
             lv_obj_set_style_text_color(presetCheckLabels_[i], lv_color_hex(isFocused ? kColWhite : kColRaceRed), 0);
         } else {
             lv_obj_add_flag(presetRows_[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    if (presetLoadingPill_) {
+        if (switching) {
+            const int labelSlot = (pendingSlot >= 0) ? pendingSlot : activeSlot;
+            lv_label_set_text(presetLoadingName_, dsp.displayPresetName(labelSlot).c_str());
+            lv_obj_clear_flag(presetLoadingPill_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(presetLoadingPill_);
+        } else {
+            lv_obj_add_flag(presetLoadingPill_, LV_OBJ_FLAG_HIDDEN);
         }
     }
 
@@ -168,10 +226,21 @@ void ArqUi::updatePresets(const ControllerState& ctrl) {
         lv_obj_set_style_text_color(presetBackLabel_, lv_color_hex(kColRaceRed), 0);
     }
 
-    updateScrollBar(presetScrollThumb_, presetUpChev_, presetDownChev_, focusedPos, visiblePresetCount_ + 1);
+    const bool homeFocused = ctrl.isPresetHomeFocused();
+    if (homeFocused) {
+        styleCardFocusRed(presetHomeRow_, 16);
+        lv_obj_set_style_text_color(presetHomeLabel_, lv_color_hex(kColWhite), 0);
+    } else {
+        styleCardIdle(presetHomeRow_, 16);
+        lv_obj_set_style_text_color(presetHomeLabel_, lv_color_hex(kColSilver), 0);
+    }
+
+    updateScrollBar(presetScrollThumb_, presetUpChev_, presetDownChev_, focusedPos, visiblePresetCount_ + 2);
     if (focusedPos != lastFocusedPresetPos_) {
         lastFocusedPresetPos_ = focusedPos;
-        if (backFocused) {
+        if (homeFocused) {
+            lv_obj_scroll_to_view(presetHomeRow_, LV_ANIM_ON);
+        } else if (backFocused) {
             lv_obj_scroll_to_view(presetBackRow_, LV_ANIM_ON);
         } else if (focusedPos >= 0 && focusedPos < visiblePresetCount_) {
             lv_obj_scroll_to_view(presetRows_[focusedPos], LV_ANIM_ON);
@@ -195,10 +264,20 @@ void ArqUi::buildSettingsLayer() {
     lv_label_set_text(settingUpChev_, LV_SYMBOL_UP);
     lv_obj_align(settingUpChev_, LV_ALIGN_TOP_MID, 0, 74);
 
-    settingsList_ = lv_obj_create(settingsLayer_);
+    // Opaque cover box [36..339, 78..329] contains list's (+5px, 2px-rounded) scroll dirty area -> skips bezel redraw
+    lv_obj_t* settingsBg = lv_obj_create(settingsLayer_);
+    lv_obj_remove_style_all(settingsBg);
+    lv_obj_set_size(settingsBg, 304, 252);
+    lv_obj_set_style_bg_color(settingsBg, lv_color_hex(kColBlack), 0);
+    lv_obj_set_style_bg_opa(settingsBg, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(settingsBg, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(settingsBg, LV_ALIGN_CENTER, -7, 9);
+    lv_obj_move_background(settingsBg);
+
+    settingsList_ = lv_obj_create(settingsBg);
     lv_obj_remove_style_all(settingsList_);
     lv_obj_set_size(settingsList_, 292, 240);
-    lv_obj_align(settingsList_, LV_ALIGN_CENTER, -7, 9);  // Even-aligned [42..333, 84..323] -> LV_COVER_RES_COVER!
+    lv_obj_center(settingsList_);
     lv_obj_set_style_bg_color(settingsList_, lv_color_hex(kColBlack), 0);
     lv_obj_set_style_bg_opa(settingsList_, LV_OPA_COVER, 0);
     lv_obj_set_layout(settingsList_, LV_LAYOUT_FLEX);
@@ -219,6 +298,7 @@ void ArqUi::buildSettingsLayer() {
         LV_SYMBOL_NEXT,
         LV_SYMBOL_SETTINGS,
         LV_SYMBOL_REFRESH,
+        LV_SYMBOL_WARNING,
         LV_SYMBOL_LEFT,
     };
     static const char* kTitles[kSettingsRows] = {
@@ -233,6 +313,7 @@ void ArqUi::buildSettingsLayer() {
         "ON PRESET",
         "About",
         "Reboot",
+        "Factory Reset",
         "Back",
     };
 
@@ -289,6 +370,7 @@ void ArqUi::buildSettingsLayer() {
                                   item == SettingsItem::Buzzer || item == SettingsItem::AfterPreset);
         const bool isCardTwoRow = (isPresetsRow || isSegmented);
         const bool isBackRow = (item == SettingsItem::Back);
+        const bool isDangerRow = (item == SettingsItem::FactoryReset);
 
         lv_obj_t* row = lv_obj_create(settingsList_);
         lv_obj_remove_style_all(row);
@@ -300,7 +382,7 @@ void ArqUi::buildSettingsLayer() {
 
         lv_obj_t* iconLbl = lv_label_create(row);
         lv_obj_set_style_text_font(iconLbl, isCardTwoRow ? &lv_font_montserrat_20 : &lv_font_montserrat_22, 0);
-        lv_obj_set_style_text_color(iconLbl, lv_color_hex(isBackRow ? kColRaceRed : kColWhite), 0);
+        lv_obj_set_style_text_color(iconLbl, lv_color_hex((isBackRow || isDangerRow) ? kColRaceRed : kColWhite), 0);
         lv_label_set_text(iconLbl, kIcons[i]);
 
         lv_obj_t* keyLbl = lv_label_create(row);
@@ -379,6 +461,56 @@ void ArqUi::buildSettingsLayer() {
     lv_obj_align(settingDownChev_, LV_ALIGN_BOTTOM_MID, 0, -24);
 
     settingScrollThumb_ = createScrollbarThumb(settingsLayer_, 10);
+
+    // Full-screen car-safe Factory Reset warning & confirmation modal
+    factoryResetPopup_ = lv_obj_create(settingsLayer_);
+    lv_obj_remove_style_all(factoryResetPopup_);
+    lv_obj_set_size(factoryResetPopup_, LCD_WIDTH, LCD_HEIGHT);
+    lv_obj_center(factoryResetPopup_);
+    lv_obj_set_style_bg_color(factoryResetPopup_, lv_color_hex(kColBlack), 0);
+    lv_obj_set_style_bg_opa(factoryResetPopup_, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(factoryResetPopup_, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(factoryResetPopup_, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t* warnIcon = lv_label_create(factoryResetPopup_);
+    lv_obj_set_style_text_font(warnIcon, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(warnIcon, lv_color_hex(kColRaceRed), 0);
+    lv_label_set_text(warnIcon, LV_SYMBOL_WARNING);
+    lv_obj_align(warnIcon, LV_ALIGN_TOP_MID, 0, 50);
+
+    lv_obj_t* warnTitle = lv_label_create(factoryResetPopup_);
+    lv_obj_set_style_text_font(warnTitle, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(warnTitle, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_text_letter_space(warnTitle, 1, 0);
+    lv_label_set_text(warnTitle, "FACTORY RESET?");
+    lv_obj_align(warnTitle, LV_ALIGN_TOP_MID, 0, 90);
+
+    lv_obj_t* warnBody = lv_label_create(factoryResetPopup_);
+    lv_obj_set_style_text_font(warnBody, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(warnBody, lv_color_hex(kColSilver), 0);
+    lv_obj_set_style_text_align(warnBody, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(warnBody, 4, 0);
+    lv_label_set_text(warnBody, "Erases Wi-Fi, Bluetooth,\nsettings & logs, then reboots.");
+    lv_obj_align(warnBody, LV_ALIGN_TOP_MID, 0, 128);
+
+    static const char* kResetBtnText[2] = {"Cancel", LV_SYMBOL_WARNING "  Reset Device"};
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t* btn = lv_obj_create(factoryResetPopup_);
+        lv_obj_remove_style_all(btn);
+        lv_obj_set_size(btn, 250, 54);
+        styleCardIdle(btn, 20);
+        lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 198 + i * 66);
+
+        lv_obj_t* lbl = lv_label_create(btn);
+        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(lbl, lv_color_hex(i == 1 ? kColRaceRed : kColWhite), 0);
+        lv_label_set_text(lbl, kResetBtnText[i]);
+        lv_obj_center(lbl);
+
+        factoryResetBtns_[i] = btn;
+        factoryResetBtnLabels_[i] = lbl;
+    }
 }
 
 void ArqUi::updateSettings(const ControllerState& ctrl, const NetStatusView& net) {
@@ -388,6 +520,8 @@ void ArqUi::updateSettings(const ControllerState& ctrl, const NetStatusView& net
     const bool wifiConnected = (net.linkState == NetLinkState::Connected);
     const bool bleConnected = net.bleConnected;
     const int activeIdx = ctrl.activePresetIndex();
+    const bool resetOpen = ctrl.isFactoryResetPopupOpen();
+    const int resetIdx = ctrl.factoryResetPopupIndex();
 
     // Zero-allocation FNV-1a diff hash
     Fnv1a hash;
@@ -402,6 +536,8 @@ void ArqUi::updateSettings(const ControllerState& ctrl, const NetStatusView& net
     hash.mix(bleConnected ? 2u : (net.blePairing ? 1u : 0u));
     hash.mix(static_cast<uint32_t>(net.bleBonds));
     hash.mix(static_cast<uint32_t>(activeIdx + 10));
+    hash.mix(resetOpen ? 1u : 0u);
+    hash.mix(static_cast<uint32_t>(resetIdx));
     if (activeIdx >= 0 && activeIdx < kPresetSlotCount) {
         hash.mixStr(dsp.presets[activeIdx].name);
     }
@@ -417,6 +553,7 @@ void ArqUi::updateSettings(const ControllerState& ctrl, const NetStatusView& net
     lv_label_set_text(settingValLabels_[static_cast<int>(SettingsItem::BluetoothMenu)], LV_SYMBOL_RIGHT);
     lv_label_set_text(settingValLabels_[static_cast<int>(SettingsItem::About)], LV_SYMBOL_RIGHT);
     lv_label_set_text(settingValLabels_[static_cast<int>(SettingsItem::Reboot)], "");
+    lv_label_set_text(settingValLabels_[static_cast<int>(SettingsItem::FactoryReset)], "");
     lv_label_set_text(settingValLabels_[static_cast<int>(SettingsItem::Back)], "");
 
     if (settingWifiDot_) {
@@ -486,6 +623,22 @@ void ArqUi::updateSettings(const ControllerState& ctrl, const NetStatusView& net
     if (focused != lastFocusedSetting_ && focused >= 0 && focused < kSettingsRows) {
         lastFocusedSetting_ = focused;
         lv_obj_scroll_to_view(settingRows_[focused], LV_ANIM_ON);
+    }
+
+    if (factoryResetPopup_) {
+        if (resetOpen) {
+            for (int i = 0; i < 2; ++i) {
+                const bool sel = (i == resetIdx);
+                if (sel) styleCardFocusRed(factoryResetBtns_[i], 20);
+                else styleCardIdle(factoryResetBtns_[i], 20);
+                lv_obj_set_style_text_color(factoryResetBtnLabels_[i],
+                    lv_color_hex(sel ? kColWhite : (i == 1 ? kColRaceRed : kColSilver)), 0);
+            }
+            lv_obj_clear_flag(factoryResetPopup_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(factoryResetPopup_);
+        } else {
+            lv_obj_add_flag(factoryResetPopup_, LV_OBJ_FLAG_HIDDEN);
+        }
     }
 }
 

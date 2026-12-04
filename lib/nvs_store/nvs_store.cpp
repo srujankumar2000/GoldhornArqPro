@@ -160,4 +160,15 @@ void NvsSettingsStore::savePreferredBlePeer(const std::string& addr) {
     prefs.end();
 }
 
+void NvsSettingsStore::factoryReset() {
+    Preferences prefs;
+    if (!prefs.begin(kNamespace, false /* readWrite */)) {
+        Serial.println("[NVS] ERROR: failed to open preferences for factory reset");
+        return;
+    }
+    prefs.clear();
+    prefs.end();
+    Serial.println("[NVS] Factory reset: cleared all settings, Wi-Fi & BLE preferences");
+}
+
 }  // namespace goldhorn

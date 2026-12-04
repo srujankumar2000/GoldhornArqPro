@@ -99,9 +99,8 @@ inline void styleCardFocusRed(lv_obj_t* row, lv_coord_t radius) {
 
 inline void styleCardFocusCrimson(lv_obj_t* row, lv_coord_t radius, bool subtleTwoRow = false) {
     lv_obj_set_style_radius(row, radius, 0);
-    lv_obj_set_style_bg_color(row, lv_color_hex(subtleTwoRow ? 0x220609 : kColSettingFocusL), 0);
-    lv_obj_set_style_bg_grad_color(row, lv_color_hex(subtleTwoRow ? 0x130507 : kColSettingFocusR), 0);
-    lv_obj_set_style_bg_grad_dir(row, LV_GRAD_DIR_HOR, 0);
+    lv_obj_set_style_bg_color(row, lv_color_hex(subtleTwoRow ? 0x1B0608 : 0x31060B), 0);
+    lv_obj_set_style_bg_grad_dir(row, LV_GRAD_DIR_NONE, 0);
     lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(row, lv_color_hex(kColRaceRed), 0);
     lv_obj_set_style_border_width(row, 2, 0);

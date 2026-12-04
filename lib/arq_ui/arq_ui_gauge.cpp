@@ -205,12 +205,12 @@ void ArqUi::buildOverlays() {
     lv_obj_align(reconnSsidLabel_, LV_ALIGN_CENTER, 0, 48);
 
     lv_obj_t* hintLbl = lv_label_create(reconnectingLayer_);
-    lv_obj_set_style_text_font(hintLbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(hintLbl, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_letter_space(hintLbl, 1, 0);
-    lv_obj_set_style_text_color(hintLbl, lv_color_hex(kColRaceRed), 0);
+    lv_obj_set_style_text_color(hintLbl, lv_color_hex(kColSilver), 0);
     lv_obj_set_style_text_align(hintLbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_text(hintLbl, "HOLD KNOB FOR\nWI-FI SETUP");
-    lv_obj_align(hintLbl, LV_ALIGN_BOTTOM_MID, 0, -64);
+    lv_obj_align(hintLbl, LV_ALIGN_BOTTOM_MID, 0, -60);
 }
 
 void ArqUi::updateNeedleGeometry(lv_obj_t* lineObj, lv_point_t* pts, float arcScaledVal, bool visible) {

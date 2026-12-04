@@ -22,6 +22,9 @@ public:
 
     std::string loadPreferredBlePeer();
     void savePreferredBlePeer(const std::string& addr);
+
+    // Wipe entire "arq_pro" NVS namespace (settings, Wi-Fi creds, preferred BLE peer)
+    void factoryReset();
 };
 
 }  // namespace goldhorn

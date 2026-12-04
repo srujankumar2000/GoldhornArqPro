@@ -81,6 +81,12 @@ void startGoldhornWifi() {
                GOLDHORN_DSP_PORT);
 }
 
+#if BENCH_BYPASS_WIFI_GATE
+bool gBenchSwitchActive = false;
+int gBenchSwitchSlot = 0;
+uint32_t gBenchSwitchDoneMs = 0;
+#endif
+
 void dispatchActions(const goldhorn::PendingActions& act) {
     if (act.playClickBeep) gHal.beepClick();
     if (act.playModeBeep) gHal.beepModeSwitch();
@@ -93,6 +99,15 @@ void dispatchActions(const goldhorn::PendingActions& act) {
         goldhorn::NetLog::logLine("SYS", "User requested reboot from Settings");
         goldhorn::NetLog::flushNow();
         delay(120);
+        ESP.restart();
+    }
+    if (act.factoryReset) {
+        goldhorn::NetLog::logLine("SYS", "Factory reset confirmed -> wiping NVS, BLE bonds & logs");
+        goldhorn::NetLog::flushNow();
+        gStore.factoryReset();
+        gBle.forgetAll();
+        goldhorn::NetLog::clear();
+        delay(150);
         ESP.restart();
     }
     if (act.reconnectWifi) {
@@ -161,6 +176,15 @@ void dispatchActions(const goldhorn::PendingActions& act) {
     if (act.sendPreset) {
         const bool ok = gNet.sendSelectPreset(act.presetToSend);
         goldhorn::NetLog::logf("CMD", "TX G setDSPmode=%d: (%s)", act.presetToSend, ok ? "ok" : "offline");
+#if BENCH_BYPASS_WIFI_GATE
+        if (!ok) {
+            // Simulate realistic ~1.2s DSP switch confirmation in bench mode
+            gBenchSwitchActive = true;
+            gBenchSwitchSlot = act.presetToSend;
+            gBenchSwitchDoneMs = millis() + 1200;
+            gUiDirty = true;
+        }
+#endif
     }
     if (act.sendMediaPlayPause) {
         gBle.sendPlayPause();
@@ -326,6 +350,30 @@ void setup() {
     gBootStartMs = millis();
 #if !BENCH_BYPASS_WIFI_GATE
     gCtrl.beginBootConnectionWait(gBootStartMs);
+#else
+    // Seed 8 sample car-audio presets for bench testing without the Goldhorn DSP connected
+    {
+        static constexpr const char* kBenchPresets[goldhorn::kPresetSlotCount] = {
+            "Daily Drive",
+            "SQ Reference",
+            "Deep Bass",
+            "Highway Cruise",
+            "Vocal Stage",
+            "Night Lounge",
+            "Front Focus",
+            "Rock Live",
+        };
+        goldhorn::GoldhornDspState benchDsp = gCtrl.dspState();
+        for (int i = 0; i < goldhorn::kPresetSlotCount; ++i) {
+            benchDsp.presets[i].index = i;
+            benchDsp.presets[i].name = kBenchPresets[i];
+            benchDsp.presets[i].status = (i == 0) ? goldhorn::PresetSlotStatus::Active
+                                                  : goldhorn::PresetSlotStatus::Saved;
+        }
+        benchDsp.activePresetIndex = 0;
+        benchDsp.dspSwitching = false;
+        gCtrl.applyRemoteDspOnly(benchDsp, gBootStartMs);
+    }
 #endif
 
     gUi.sync(gCtrl, buildNetView());
@@ -339,8 +387,8 @@ void loop() {
     const uint32_t now = millis();
 
     gHal.updateBuzzer();
-    // Defer SPI-flash log flushes only during the 1.65s intro burst
-    if (gWifiStarted) {
+    // Defer SPI-flash log flushes during boot intro, live rotary spins & slide transitions (zero flash-write frame drops!)
+    if (gWifiStarted && !gUi.isArcAnimating() && !gUi.isTransitionAnimating()) {
         goldhorn::NetLog::loop();
     }
 
@@ -440,56 +488,85 @@ void loop() {
         gUiDirty = true;
     }
 
-    // 3. Capacitive Touch Gestures (skip I2C polling completely during Boot, Reconnecting, Settings, Presets & WifiSetup!)
-    const bool touchAllowed = !gUi.isBootAnimating() &&
-                              !gCtrl.isControlsLocked() &&
-                              (gCtrl.screen() == goldhorn::ScreenId::MasterVolume ||
-                               gCtrl.screen() == goldhorn::ScreenId::SubVolume ||
-                               gCtrl.screen() == goldhorn::ScreenId::Player);
-    if (touchAllowed) {
+    // 3. Capacitive Touch Gestures
+    //    Poll on primary screens, OR on any screen while auto-dimmed (so a single tap anywhere wakes display)
+    const bool touchGesturesAllowed = !gUi.isBootAnimating() &&
+                                      !gCtrl.isControlsLocked() &&
+                                      (gCtrl.screen() == goldhorn::ScreenId::MasterVolume ||
+                                       gCtrl.screen() == goldhorn::ScreenId::SubVolume ||
+                                       gCtrl.screen() == goldhorn::ScreenId::Player);
+    const bool pollTouch = touchGesturesAllowed || (!gUi.isBootAnimating() && gCtrl.isDimmed());
+    if (pollTouch) {
         const TouchState ts = gHal.pollTouch();
-        if (ts.gesture == TouchGesture::DoubleTap) {
-            dispatchActions(gCtrl.onDoubleTap(now));
+        if (ts.gesture == TouchGesture::Tap && gCtrl.onWakeTap(now)) {
+            // Single tap on any dimmed screen wakes brightness cleanly without triggering underlying buttons
             gUiDirty = true;
-        } else if (ts.gesture == TouchGesture::SwipeDown) {
-            dispatchActions(gCtrl.onSwipeDown(now));
-            gUiDirty = true;
-        } else if (ts.gesture == TouchGesture::SwipeLeft) {
-            dispatchActions(gCtrl.onSwipeLeft(now));
-            gUiDirty = true;
-        } else if (ts.gesture == TouchGesture::SwipeRight) {
-            dispatchActions(gCtrl.onSwipeRight(now));
-            gUiDirty = true;
-        } else if (ts.gesture == TouchGesture::Tap) {
-            const auto hit = gUi.hitTestTap(ts.x, ts.y, gCtrl);
-            if (hit.action == goldhorn::UiTapAction::OpenSettings) {
-                dispatchActions(gCtrl.onSettingsIconTap(now));
+        } else if (touchGesturesAllowed) {
+            if (ts.gesture == TouchGesture::DoubleTap) {
+                dispatchActions(gCtrl.onDoubleTap(now));
                 gUiDirty = true;
-            } else if (hit.action == goldhorn::UiTapAction::MediaPlayPause) {
-                dispatchActions(gCtrl.onMediaPlayPause(now));
+            } else if (ts.gesture == TouchGesture::SwipeDown) {
+                dispatchActions(gCtrl.onSwipeDown(now));
                 gUiDirty = true;
-            } else if (hit.action == goldhorn::UiTapAction::MediaNext) {
-                dispatchActions(gCtrl.onMediaNext(now));
+            } else if (ts.gesture == TouchGesture::SwipeLeft) {
+                dispatchActions(gCtrl.onSwipeLeft(now));
                 gUiDirty = true;
-            } else if (hit.action == goldhorn::UiTapAction::MediaPrev) {
-                dispatchActions(gCtrl.onMediaPrev(now));
+            } else if (ts.gesture == TouchGesture::SwipeRight) {
+                dispatchActions(gCtrl.onSwipeRight(now));
                 gUiDirty = true;
+            } else if (ts.gesture == TouchGesture::Tap) {
+                const auto hit = gUi.hitTestTap(ts.x, ts.y, gCtrl);
+                if (hit.action == goldhorn::UiTapAction::OpenSettings) {
+                    dispatchActions(gCtrl.onSettingsIconTap(now));
+                    gUiDirty = true;
+                } else if (hit.action == goldhorn::UiTapAction::MediaPlayPause) {
+                    dispatchActions(gCtrl.onMediaPlayPause(now));
+                    gUiDirty = true;
+                } else if (hit.action == goldhorn::UiTapAction::MediaNext) {
+                    dispatchActions(gCtrl.onMediaNext(now));
+                    gUiDirty = true;
+                } else if (hit.action == goldhorn::UiTapAction::MediaPrev) {
+                    dispatchActions(gCtrl.onMediaPrev(now));
+                    gUiDirty = true;
+                }
             }
         }
     }
 
-    // 4. State-machine timers
+    // 4. State-machine timers (keep idle timer fresh while boot animation is playing so display never auto-dims on boot!)
+    if (gUi.isBootAnimating()) {
+        gCtrl.resetIdleTimer(now);
+    }
     const auto prevScreen = gCtrl.screen();
+    const bool prevSwitching = gCtrl.isPresetSwitching();
     dispatchActions(gCtrl.tick(now));
-    if (gCtrl.screen() != prevScreen) {
+#if BENCH_BYPASS_WIFI_GATE
+    if (gBenchSwitchActive && static_cast<int32_t>(now - gBenchSwitchDoneMs) >= 0) {
+        gBenchSwitchActive = false;
+        goldhorn::GoldhornDspState benchDsp = gCtrl.dspState();
+        benchDsp.activePresetIndex = gBenchSwitchSlot;
+        benchDsp.dspSwitching = false;
+        for (int i = 0; i < goldhorn::kPresetSlotCount; ++i) {
+            if (benchDsp.presets[i].status != goldhorn::PresetSlotStatus::Empty) {
+                benchDsp.presets[i].status = (i == gBenchSwitchSlot)
+                                                 ? goldhorn::PresetSlotStatus::Active
+                                                 : goldhorn::PresetSlotStatus::Saved;
+            }
+        }
+        gCtrl.applyRemoteDspOnly(benchDsp, now);
+        gUiDirty = true;
+    }
+#endif
+    if (gCtrl.screen() != prevScreen || gCtrl.isPresetSwitching() != prevSwitching) {
         gUiDirty = true;
     }
 
     // 5. Smooth hardware AMOLED brightness ramp
     updateSmoothBrightness(now);
 
-    // 6. Sync LVGL widgets on state changes + 1 Hz link/portal refresh (defer 1 Hz idle sync during active slide!)
-    const bool idleSyncDue = !gUi.isTransitionAnimating() && static_cast<uint32_t>(now - gLastNetSyncMs) >= 1000;
+    // 6. Sync LVGL widgets on state changes + 1 Hz link/portal refresh (defer 1 Hz idle sync during active slide/spin!)
+    const bool idleSyncDue = !gUi.isTransitionAnimating() && !gUi.isArcAnimating() &&
+                             static_cast<uint32_t>(now - gLastNetSyncMs) >= 1000;
     if (gUiDirty || gUi.consumeNeedsSync() || idleSyncDue) {
         gUiDirty = false;
         gLastNetSyncMs = now;
@@ -502,7 +579,12 @@ void loop() {
 #else
     const bool bootReady = (gCtrl.linkPhase() == goldhorn::LinkPhase::Connected);
 #endif
+    const bool wasBootAnim = gUi.isBootAnimating();
     gUi.loop(bootReady);
+    if (wasBootAnim && !gUi.isBootAnimating()) {
+        // Start auto-dim countdown cleanly from the moment live UI appears
+        gCtrl.resetIdleTimer(millis());
+    }
 
     const uint32_t loopDurUs = static_cast<uint32_t>(micros() - loopStartUs);
     gLoopAccUs += loopDurUs;

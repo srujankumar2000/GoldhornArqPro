@@ -107,16 +107,42 @@ void test_screen_cycle_and_preset_selection() {
     // One more detent -> focuses Back row, short press returns cleanly to Settings!
     ctrl.onRotaryDelta(+1, 1260);
     TEST_ASSERT_TRUE(ctrl.isPresetBackFocused());
-    auto backAct = ctrl.onShortPress(1270);
+    TEST_ASSERT_FALSE(ctrl.isPresetHomeFocused());
+    // One more detent -> focuses Home row, short press returns cleanly to Home!
+    ctrl.onRotaryDelta(+1, 1262);
+    TEST_ASSERT_TRUE(ctrl.isPresetHomeFocused());
+    auto homeAct = ctrl.onShortPress(1265);
+    TEST_ASSERT_FALSE(homeAct.sendPreset);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::MasterVolume), static_cast<int>(ctrl.screen()));
+
+    // Swipe-down on MasterVolume and SubVolume must NOT open Settings!
+    ctrl.onSwipeDown(1266);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::MasterVolume), static_cast<int>(ctrl.screen()));
+    ctrl.onShortPress(1267);  // -> SubVolume
+    ctrl.onSwipeDown(1268);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::SubVolume), static_cast<int>(ctrl.screen()));
+    ctrl.onShortPress(1269);  // -> MasterVolume
+
+    // Re-enter Settings -> Presets -> test Back row returns to Settings
+    ctrl.onLongPress(1270);
+    ctrl.onShortPress(1271);
+    ctrl.onRotaryDelta(+3, 1272);
+    TEST_ASSERT_TRUE(ctrl.isPresetBackFocused());
+    auto backAct = ctrl.onShortPress(1275);
     TEST_ASSERT_FALSE(backAct.sendPreset);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
 
-    // Re-enter Presets, select slot 4 -> sends G setDSPmode=4:, updates active preset, and STAYS on Presets!
+    // Re-enter Presets, select slot 4 -> sends G setDSPmode=4:, locks loading until DSP confirms, then STAYS on Presets!
     ctrl.onShortPress(1280);
     ctrl.onRotaryDelta(+2, 1290);
     auto sel = ctrl.onShortPress(1300);
     TEST_ASSERT_TRUE(sel.sendPreset);
     TEST_ASSERT_EQUAL_INT(4, sel.presetToSend);
+    TEST_ASSERT_TRUE(ctrl.isPresetSwitching());
+    TEST_ASSERT_EQUAL_INT(0, ctrl.activePresetIndex());
+    parseDspLine("DSPmode=10102000:\n", dsp);
+    ctrl.applyRemoteDspOnly(dsp, 1500);
+    TEST_ASSERT_FALSE(ctrl.isPresetSwitching());
     TEST_ASSERT_EQUAL_INT(4, ctrl.activePresetIndex());
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Presets), static_cast<int>(ctrl.screen()));
 }
@@ -148,6 +174,26 @@ void test_auto_return_and_night_auto_dim() {
     ctrl.onRotaryDelta(+1, 11500);
     TEST_ASSERT_FALSE(ctrl.isDimmed());
     TEST_ASSERT_EQUAL_UINT8(255, ctrl.targetBrightnessByte());
+
+    // Single tap wakes from auto-dim on any screen (and returns false when already awake)
+    TEST_ASSERT_FALSE(ctrl.onWakeTap(11600));
+    ctrl.onLongPress(12000);  // Enter Settings
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
+    ctrl.tick(22000);
+    TEST_ASSERT_TRUE(ctrl.isDimmed());
+    TEST_ASSERT_TRUE(ctrl.onWakeTap(22500));
+    TEST_ASSERT_FALSE(ctrl.isDimmed());
+    TEST_ASSERT_EQUAL_UINT8(255, ctrl.targetBrightnessByte());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
+
+    // Boot animation keeping idle timer fresh prevents immediate post-boot auto-dim
+    ctrl.resetIdleTimer(35000);
+    ctrl.tick(35000);
+    TEST_ASSERT_FALSE(ctrl.isDimmed());
+    ctrl.tick(44999);
+    TEST_ASSERT_FALSE(ctrl.isDimmed());
+    ctrl.tick(45000);
+    TEST_ASSERT_TRUE(ctrl.isDimmed());
 }
 
 void test_settings_cycling_and_auto_dim_options() {
@@ -231,6 +277,35 @@ void test_settings_cycling_and_auto_dim_options() {
     auto reb = ctrl.onShortPress(62140);
     TEST_ASSERT_TRUE(reb.rebootDevice);
 
+    // Factory Reset (index 11): opens confirmation popup defaulting to Cancel (0)
+    ctrl.onRotaryDelta(+1, 62142);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::FactoryReset), static_cast<int>(ctrl.focusedSettingsItem()));
+    auto openPop = ctrl.onShortPress(62143);
+    TEST_ASSERT_FALSE(openPop.factoryReset);
+    TEST_ASSERT_TRUE(ctrl.isFactoryResetPopupOpen());
+    TEST_ASSERT_EQUAL_INT(0, ctrl.factoryResetPopupIndex());  // Safe default: Cancel
+
+    // Pressing immediately cancels without wiping
+    auto cancelPop = ctrl.onShortPress(62144);
+    TEST_ASSERT_FALSE(cancelPop.factoryReset);
+    TEST_ASSERT_FALSE(ctrl.isFactoryResetPopupOpen());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
+
+    // Re-open and long-press dismisses popup safely (stays in Settings)
+    ctrl.onShortPress(62145);
+    TEST_ASSERT_TRUE(ctrl.isFactoryResetPopupOpen());
+    ctrl.onLongPress(62146);
+    TEST_ASSERT_FALSE(ctrl.isFactoryResetPopupOpen());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
+
+    // Re-open, rotate to Reset Device (1), press -> triggers factoryReset!
+    ctrl.onShortPress(62147);
+    ctrl.onRotaryDelta(+1, 62148);
+    TEST_ASSERT_EQUAL_INT(1, ctrl.factoryResetPopupIndex());
+    auto confirmReset = ctrl.onShortPress(62149);
+    TEST_ASSERT_TRUE(confirmReset.factoryReset);
+    TEST_ASSERT_FALSE(ctrl.isFactoryResetPopupOpen());
+
     // Exit Settings back to MasterVolume
     ctrl.onLongPress(62150);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::MasterVolume), static_cast<int>(ctrl.screen()));
@@ -243,7 +318,7 @@ void test_after_preset_selection_modes() {
     parseDspLine("DSP_MODE_NAME_LIST=Daily/Vocal/Jazz/////:\n", dsp);
     ctrl.applyRemoteDspState(dsp, 1000);
 
-    // 1. PresetAction::Settings -> selecting a preset returns to Settings focused on Presets
+    // 1. PresetAction::Settings -> stays locked & loading on Presets until DSP confirms, then returns to Settings
     ControllerSettings s = ctrl.settings();
     s.afterPreset = PresetAction::Settings;
     ctrl.loadSettings(s);
@@ -254,18 +329,70 @@ void test_after_preset_selection_modes() {
     auto a1 = ctrl.onShortPress(1160);
     TEST_ASSERT_TRUE(a1.sendPreset);
     TEST_ASSERT_EQUAL_INT(1, a1.presetToSend);
+    TEST_ASSERT_TRUE(ctrl.isPresetSwitching());
+    TEST_ASSERT_EQUAL_INT(1, ctrl.pendingPresetSlot());
+    TEST_ASSERT_EQUAL_INT(0, ctrl.activePresetIndex());  // Not changed until DSP confirms
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Presets), static_cast<int>(ctrl.screen()));
+
+    // All inputs on Presets are ignored while awaiting DSP confirmation
+    ctrl.onRotaryDelta(+1, 1200);
+    TEST_ASSERT_EQUAL_INT(1, ctrl.focusedPresetListPos());
+    auto blockedPress = ctrl.onShortPress(1220);
+    TEST_ASSERT_FALSE(blockedPress.sendPreset);
+    ctrl.onLongPress(1240);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Presets), static_cast<int>(ctrl.screen()));
+
+    // Unrelated DSP update before confirmation must keep loading
+    ctrl.applyRemoteDspOnly(dsp, 1260);
+    TEST_ASSERT_TRUE(ctrl.isPresetSwitching());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Presets), static_cast<int>(ctrl.screen()));
+
+    // DSP sends dspswitchmode=1 then dspswitchmode=0 + updated active preset -> unlocks & navigates to Settings
+    parseDspLine("dspswitchmode=1:\n", dsp);
+    ctrl.applyRemoteDspOnly(dsp, 1300);
+    TEST_ASSERT_TRUE(ctrl.isPresetSwitching());
+    parseDspLine("dspswitchmode=0:\n", dsp);
+    parseDspLine("DSPmode=12100000:\n", dsp);
+    ctrl.applyRemoteDspOnly(dsp, 1605);
+    // Regression: stale tick(now) slightly earlier than callback millis() must NEVER trigger auto-return or auto-dim!
+    ctrl.tick(1600);
+    TEST_ASSERT_FALSE(ctrl.isPresetSwitching());
+    TEST_ASSERT_FALSE(ctrl.isDimmed());
+    TEST_ASSERT_EQUAL_INT(1, ctrl.activePresetIndex());
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
 
-    // 2. PresetAction::Home -> selecting a preset returns straight to MasterVolume
+    // 2. PresetAction::Home -> stays loading on Presets until DSP confirms, then returns straight to MasterVolume
     s.afterPreset = PresetAction::Home;
     ctrl.loadSettings(s);
 
-    ctrl.onShortPress(1200);  // Enter Presets from Settings
-    ctrl.onRotaryDelta(+1, 1220);
-    auto a2 = ctrl.onShortPress(1240);
+    ctrl.onShortPress(1700);  // Enter Presets from Settings
+    ctrl.onRotaryDelta(+1, 1720);
+    auto a2 = ctrl.onShortPress(1740);
     TEST_ASSERT_TRUE(a2.sendPreset);
     TEST_ASSERT_EQUAL_INT(2, a2.presetToSend);
+    TEST_ASSERT_TRUE(ctrl.isPresetSwitching());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Presets), static_cast<int>(ctrl.screen()));
+
+    parseDspLine("DSPmode=11200000:\n", dsp);
+    ctrl.applyRemoteDspOnly(dsp, 2000);
+    TEST_ASSERT_FALSE(ctrl.isPresetSwitching());
+    TEST_ASSERT_EQUAL_INT(2, ctrl.activePresetIndex());
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::MasterVolume), static_cast<int>(ctrl.screen()));
+
+    // 3. Safety timeout clears lockout if DSP never replies (e.g. lost packet)
+    ctrl.onLongPress(2100);   // Settings
+    ctrl.onShortPress(2120);  // Presets
+    ctrl.onRotaryDelta(-1, 2140);
+    auto a3 = ctrl.onShortPress(2160);
+    TEST_ASSERT_TRUE(a3.sendPreset);
+    TEST_ASSERT_TRUE(ctrl.isPresetSwitching());
+    // Auto-return (5s) must NOT kick user out while switching
+    ctrl.tick(2160 + 6000);
+    TEST_ASSERT_TRUE(ctrl.isPresetSwitching());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Presets), static_cast<int>(ctrl.screen()));
+    // At 8s safety timeout, lockout clears
+    ctrl.tick(2160 + ControllerState::kPresetSwitchTimeoutMs);
+    TEST_ASSERT_FALSE(ctrl.isPresetSwitching());
 }
 
 void test_wifi_setup_screen_entry_and_exit() {
@@ -539,14 +666,14 @@ void test_player_screen_controls_auto_return_and_resets() {
     ctrl.onRotaryDelta(+static_cast<int>(SettingsItem::BluetoothMenu), 15100);
     ctrl.onShortPress(15200);  // Enter BluetoothMenu
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::BluetoothMenu), static_cast<int>(ctrl.screen()));
-    TEST_ASSERT_EQUAL_INT(5, ctrl.bluetoothRowCount());  // Toggle + Pair New + 2 peers + Back
+    TEST_ASSERT_EQUAL_INT(6, ctrl.bluetoothRowCount());  // Toggle + Pair New + 2 peers + Back + Home
 
     // Row 0: Bluetooth master switch OFF -> ON
     auto aOff = ctrl.onShortPress(15220);
     TEST_ASSERT_TRUE(aOff.btSetEnabled);
     TEST_ASSERT_FALSE(aOff.btEnabledValue);
     TEST_ASSERT_FALSE(ctrl.settings().btEnabled);
-    TEST_ASSERT_EQUAL_INT(3, ctrl.bluetoothRowCount());  // Peers hidden while OFF
+    TEST_ASSERT_EQUAL_INT(4, ctrl.bluetoothRowCount());  // Peers hidden while OFF (Toggle + Pair + Back + Home)
     auto aOn = ctrl.onShortPress(15240);
     TEST_ASSERT_TRUE(aOn.btSetEnabled);
     TEST_ASSERT_TRUE(aOn.btEnabledValue);
@@ -585,11 +712,19 @@ void test_player_screen_controls_auto_return_and_resets() {
     TEST_ASSERT_EQUAL_STRING("aa:bb:cc:dd:ee:ff", aForget.btTargetAddr.c_str());
     TEST_ASSERT_EQUAL_UINT32(1, ctrl.blePeers().size());
 
-    // Back row -> returns to Settings and stops any open pairing
-    ctrl.onRotaryDelta(+2, 15800);
+    // After Forget erased row 3 (peer 1), focusedBtIdx_ stays at 3 (now Back row) -> returns to Settings
     auto aBtBack = ctrl.onShortPress(15850);
     TEST_ASSERT_TRUE(aBtBack.btStopPairing);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
+
+    // Re-enter BluetoothMenu -> scroll to Home row -> returns to Home and stops pairing
+    ctrl.onShortPress(15860);
+    ctrl.onRotaryDelta(+4, 15870);  // Home row (index 4)
+    auto aBtHome = ctrl.onShortPress(15880);
+    TEST_ASSERT_TRUE(aBtHome.btStopPairing);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::MasterVolume), static_cast<int>(ctrl.screen()));
+    ctrl.onLongPress(15900);  // Back to Settings for Wi-Fi check
+    ctrl.onRotaryDelta(+static_cast<int>(SettingsItem::BluetoothMenu), 15910);
 
     // 5. Dedicated Wi-Fi sub-page: Reconnect & Reset Wi-Fi
     ctrl.onRotaryDelta(-1, 16200);  // Focus WifiMenu

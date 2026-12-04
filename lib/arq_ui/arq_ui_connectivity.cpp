@@ -40,10 +40,10 @@ void ArqUi::buildWifiMenuLayer() {
     lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
 
     static const char* kWifiIcons[kWifiMenuRows] = {
-        LV_SYMBOL_WIFI, LV_SYMBOL_REFRESH, LV_SYMBOL_TRASH, LV_SYMBOL_LEFT,
+        LV_SYMBOL_WIFI, LV_SYMBOL_REFRESH, LV_SYMBOL_TRASH, LV_SYMBOL_LEFT, LV_SYMBOL_HOME,
     };
     static const char* kWifiTitles[kWifiMenuRows] = {
-        "Setup (QR)", "Reconnect", "Reset Wi-Fi", "Back",
+        "Setup (QR)", "Reconnect", "Reset Wi-Fi", "Back", "Home",
     };
 
     for (int i = 0; i < kWifiMenuRows; ++i) {
@@ -117,6 +117,7 @@ void ArqUi::updateWifiMenu(const ControllerState& ctrl, const NetStatusView& net
     lv_label_set_text(wifiMenuValLabels_[static_cast<int>(WifiMenuItem::Reconnect)], "Retry");
     lv_label_set_text(wifiMenuValLabels_[static_cast<int>(WifiMenuItem::ResetWifi)], "Clear");
     lv_label_set_text(wifiMenuValLabels_[static_cast<int>(WifiMenuItem::Back)], "");
+    lv_label_set_text(wifiMenuValLabels_[static_cast<int>(WifiMenuItem::Home)], "");
 
     for (int i = 0; i < kWifiMenuRows; ++i) {
         const bool isFocused = (i == focused);
@@ -126,6 +127,7 @@ void ArqUi::updateWifiMenu(const ControllerState& ctrl, const NetStatusView& net
             lv_obj_set_style_text_color(wifiMenuIconLabels_[i], lv_color_hex(kColWhite), 0);
             lv_obj_set_style_text_color(wifiMenuKeyLabels_[i], lv_color_hex(kColWhite), 0);
             lv_obj_set_style_text_color(wifiMenuValLabels_[i], lv_color_hex(kColWhite), 0);
+            lv_obj_scroll_to_view(wifiMenuRows_[i], LV_ANIM_ON);
         } else {
             styleCardIdle(wifiMenuRows_[i], 16);
             lv_obj_set_style_text_color(wifiMenuIconLabels_[i], lv_color_hex(isBack ? kColRaceRed : kColWhite), 0);
@@ -336,6 +338,20 @@ void ArqUi::buildBluetoothMenuLayer() {
     lv_label_set_text(btBackLabel_, LV_SYMBOL_LEFT "  Back");
     lv_obj_align(btBackLabel_, LV_ALIGN_LEFT_MID, 2, 0);
 
+    // 4b. Home Row
+    btHomeRow_ = lv_obj_create(btList_);
+    lv_obj_remove_style_all(btHomeRow_);
+    lv_obj_set_size(btHomeRow_, 290, 50);
+    styleCardIdle(btHomeRow_, 16);
+    lv_obj_set_style_pad_hor(btHomeRow_, 14, 0);
+    lv_obj_clear_flag(btHomeRow_, LV_OBJ_FLAG_SCROLLABLE);
+
+    btHomeLabel_ = lv_label_create(btHomeRow_);
+    lv_obj_set_style_text_font(btHomeLabel_, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(btHomeLabel_, lv_color_hex(kColSilver), 0);
+    lv_label_set_text(btHomeLabel_, LV_SYMBOL_HOME "  Home");
+    lv_obj_align(btHomeLabel_, LV_ALIGN_LEFT_MID, 2, 0);
+
     btDownChev_ = lv_label_create(btMenuLayer_);
     lv_obj_set_style_text_font(btDownChev_, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(btDownChev_, lv_color_hex(kColWhite), 0);
@@ -484,8 +500,9 @@ void ArqUi::updateBluetoothMenu(const ControllerState& ctrl, const NetStatusView
         }
     }
 
-    // 4. Back Row
+    // 4. Back & Home Rows
     const int backRowIdx = 2 + visiblePeers;
+    const int homeRowIdx = backRowIdx + 1;
     if (focused == backRowIdx) {
         focusedObj = btBackRow_;
         styleCardFocusRed(btBackRow_, 16);
@@ -495,7 +512,16 @@ void ArqUi::updateBluetoothMenu(const ControllerState& ctrl, const NetStatusView
         lv_obj_set_style_text_color(btBackLabel_, lv_color_hex(kColRaceRed), 0);
     }
 
-    updateScrollBar(btScrollThumb_, btUpChev_, btDownChev_, focused, backRowIdx + 1);
+    if (focused == homeRowIdx) {
+        focusedObj = btHomeRow_;
+        styleCardFocusRed(btHomeRow_, 16);
+        lv_obj_set_style_text_color(btHomeLabel_, lv_color_hex(kColWhite), 0);
+    } else {
+        styleCardIdle(btHomeRow_, 16);
+        lv_obj_set_style_text_color(btHomeLabel_, lv_color_hex(kColSilver), 0);
+    }
+
+    updateScrollBar(btScrollThumb_, btUpChev_, btDownChev_, focused, homeRowIdx + 1);
     if (focused != lastFocusedBtRow_ && focusedObj) {
         lastFocusedBtRow_ = focused;
         lv_obj_scroll_to_view(focusedObj, LV_ANIM_ON);
@@ -528,35 +554,28 @@ void ArqUi::buildWifiSetupLayer() {
     styleTransparentLayer(wifiSetupLayer_);
     lv_obj_add_flag(wifiSetupLayer_, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t* hdr = lv_label_create(wifiSetupLayer_);
-    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_18, 0);
-    lv_obj_set_style_text_letter_space(hdr, 2, 0);
-    lv_obj_set_style_text_color(hdr, lv_color_hex(kColWhite), 0);
-    lv_label_set_text(hdr, "SCAN WITH IPHONE");
-    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 42);
-
     lv_obj_t* qrCard = lv_obj_create(wifiSetupLayer_);
     lv_obj_remove_style_all(qrCard);
-    lv_obj_set_size(qrCard, 206, 206);
+    lv_obj_set_size(qrCard, 232, 232);
     lv_obj_set_style_radius(qrCard, 16, 0);
     lv_obj_set_style_bg_color(qrCard, lv_color_hex(kColWhite), 0);
     lv_obj_set_style_bg_opa(qrCard, LV_OPA_COVER, 0);
-    lv_obj_align(qrCard, LV_ALIGN_CENTER, 0, -6);
+    lv_obj_align(qrCard, LV_ALIGN_CENTER, 0, -28);
 
-    qrWidget_ = lv_qrcode_create(qrCard, 180, lv_color_hex(kColBlack), lv_color_hex(kColWhite));
+    qrWidget_ = lv_qrcode_create(qrCard, 208, lv_color_hex(kColBlack), lv_color_hex(kColWhite));
     lv_obj_center(qrWidget_);
 
     wifiSetupStatusLabel_ = lv_label_create(wifiSetupLayer_);
-    lv_obj_set_style_text_font(wifiSetupStatusLabel_, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(wifiSetupStatusLabel_, lv_color_hex(kColSilver), 0);
-    lv_label_set_text(wifiSetupStatusLabel_, "AP: Goldhorn-Arq-Setup");
-    lv_obj_align(wifiSetupStatusLabel_, LV_ALIGN_BOTTOM_MID, 0, -56);
+    lv_obj_set_style_text_font(wifiSetupStatusLabel_, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(wifiSetupStatusLabel_, lv_color_hex(kColWhite), 0);
+    lv_label_set_text(wifiSetupStatusLabel_, LV_SYMBOL_WIFI "  Goldhorn-Arq-Setup");
+    lv_obj_align(wifiSetupStatusLabel_, LV_ALIGN_BOTTOM_MID, 0, -68);
 
     lv_obj_t* cancelLbl = lv_label_create(wifiSetupLayer_);
-    lv_obj_set_style_text_font(cancelLbl, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(cancelLbl, lv_color_hex(kColRaceRed), 0);
-    lv_label_set_text(cancelLbl, "PRESS KNOB TO CANCEL");
-    lv_obj_align(cancelLbl, LV_ALIGN_BOTTOM_MID, 0, -28);
+    lv_obj_set_style_text_font(cancelLbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(cancelLbl, lv_color_hex(kColSilver), 0);
+    lv_label_set_text(cancelLbl, "PRESS KNOB TO EXIT");
+    lv_obj_align(cancelLbl, LV_ALIGN_BOTTOM_MID, 0, -36);
 }
 
 void ArqUi::updateWifiSetup(const NetStatusView& net) {
@@ -572,10 +591,10 @@ void ArqUi::updateWifiSetup(const NetStatusView& net) {
         lastWifiPortalClients_ = net.portalClients;
         if (net.portalClients > 0) {
             lv_obj_set_style_text_color(wifiSetupStatusLabel_, lv_color_hex(kColEmerald), 0);
-            lv_label_set_text(wifiSetupStatusLabel_, "Phone Joined — Save on Phone");
+            lv_label_set_text(wifiSetupStatusLabel_, LV_SYMBOL_OK "  Phone Joined");
         } else {
-            lv_obj_set_style_text_color(wifiSetupStatusLabel_, lv_color_hex(kColSilver), 0);
-            lv_label_set_text(wifiSetupStatusLabel_, "AP: Goldhorn-Arq-Setup");
+            lv_obj_set_style_text_color(wifiSetupStatusLabel_, lv_color_hex(kColWhite), 0);
+            lv_label_set_text(wifiSetupStatusLabel_, LV_SYMBOL_WIFI "  Goldhorn-Arq-Setup");
         }
     }
 }

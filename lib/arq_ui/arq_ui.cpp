@@ -491,6 +491,10 @@ void ArqUi::sync(const ControllerState& ctrl, const NetStatusView& net) {
         case ScreenId::WifiSetup:     updateWifiSetup(net); break;
     }
 
+    // Update global overlays (e.g. hide presetHaloArc_) BEFORE capturing slide-in snapshot
+    // so a completed loading halo never gets baked into the incoming Home/Settings frame!
+    updateOverlays(ctrl, net);
+
     // Ensure incoming gauge/player arc & needle are already positioned before taking slide-in snapshot
     if (pendingSlideIn && pendingSlideOutBuf) {
         if (scr == ScreenId::MasterVolume || scr == ScreenId::SubVolume) {
@@ -506,8 +510,6 @@ void ArqUi::sync(const ControllerState& ctrl, const NetStatusView& net) {
         }
         startSlideTransition(pendingSlideOutBuf, pendingSlideIn, pendingDx, pendingDy, pendingDurMs);
     }
-
-    updateOverlays(ctrl, net);
 }
 
 UiTapResult ArqUi::hitTestTap(int16_t x, int16_t y, const ControllerState& ctrl) const {
@@ -598,7 +600,13 @@ void ArqUi::loop(bool dspReady) {
         if (fabsf(diff) < 0.8f) {
             arcCurrent_ = arcTarget_;
         } else {
-            arcCurrent_ += diff * (1.0f - expf(-20.0f * dt));
+            // Velocity-capped spring: keeps single-frame arc dirty bounding boxes compact during rapid back-and-forth spins
+            // (2400 units/s = full 0->100% sweep in ~0.42s, <=10 deg/frame -> steady 60fps with zero chop)
+            const float maxStep = 2400.0f * dt;
+            float step = diff * (1.0f - expf(-20.0f * dt));
+            if (step > maxStep) step = maxStep;
+            else if (step < -maxStep) step = -maxStep;
+            arcCurrent_ += step;
         }
 
         const int32_t nextInt = static_cast<int32_t>(lroundf(arcCurrent_));
@@ -792,9 +800,11 @@ void ArqUi::runFpsBenchmark(Stream& out) {
         lv_obj_scroll_to_y(settingsList_, maxScrollY, LV_ANIM_ON);
 
         const uint32_t tStartMs = millis();
+        uint32_t lastFlipMs = tStartMs;
         gBenchActive = true;
         while (static_cast<uint32_t>(millis() - tStartMs) < 2000u) {
-            if (!lv_obj_is_scrolling(settingsList_)) {
+            if (static_cast<uint32_t>(millis() - lastFlipMs) >= 500u) {
+                lastFlipMs = millis();
                 scrollDown = !scrollDown;
                 lv_obj_scroll_to_y(settingsList_, scrollDown ? maxScrollY : 0, LV_ANIM_ON);
             }

@@ -151,14 +151,17 @@ private:
     // Motorsport Presets screen widgets (slot rows + Back row + chevrons + red scrollbar)
     lv_obj_t* presetsList_ = nullptr;
     lv_obj_t* presetRows_[kPresetSlotCount] = {};
-    lv_obj_t* presetNumLabels_[kPresetSlotCount] = {};
     lv_obj_t* presetNameLabels_[kPresetSlotCount] = {};
     lv_obj_t* presetCheckLabels_[kPresetSlotCount] = {};
     lv_obj_t* presetBackRow_ = nullptr;
     lv_obj_t* presetBackLabel_ = nullptr;
+    lv_obj_t* presetHomeRow_ = nullptr;
+    lv_obj_t* presetHomeLabel_ = nullptr;
     lv_obj_t* presetUpChev_ = nullptr;
     lv_obj_t* presetDownChev_ = nullptr;
     lv_obj_t* presetScrollThumb_ = nullptr;
+    lv_obj_t* presetLoadingPill_ = nullptr;
+    lv_obj_t* presetLoadingName_ = nullptr;
     int visiblePresetCount_ = 0;
 
     // Motorsport Settings screen widgets (segmented pill cards + chevrons + red scrollbar)
@@ -178,6 +181,9 @@ private:
     lv_obj_t* settingUpChev_ = nullptr;
     lv_obj_t* settingDownChev_ = nullptr;
     lv_obj_t* settingScrollThumb_ = nullptr;
+    lv_obj_t* factoryResetPopup_ = nullptr;
+    lv_obj_t* factoryResetBtns_[2] = {};
+    lv_obj_t* factoryResetBtnLabels_[2] = {};
 
     // Dedicated Wi-Fi sub-page widgets (4 crisp rows fit with zero scrolling)
     static constexpr int kWifiMenuRows = static_cast<int>(WifiMenuItem::Count);
@@ -204,6 +210,8 @@ private:
     lv_obj_t* btPeerMoreBtns_[kMaxBlePeers] = {};
     lv_obj_t* btBackRow_ = nullptr;
     lv_obj_t* btBackLabel_ = nullptr;
+    lv_obj_t* btHomeRow_ = nullptr;
+    lv_obj_t* btHomeLabel_ = nullptr;
     lv_obj_t* btUpChev_ = nullptr;
     lv_obj_t* btDownChev_ = nullptr;
     lv_obj_t* btScrollThumb_ = nullptr;

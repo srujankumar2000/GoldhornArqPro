@@ -11,7 +11,8 @@ int clampInt(int v, int lo, int hi) {
 }
 
 bool elapsedSince(uint32_t now, uint32_t start, uint32_t duration) {
-    return static_cast<uint32_t>(now - start) >= duration;
+    const int32_t diff = static_cast<int32_t>(now - start);
+    return diff >= 0 && static_cast<uint32_t>(diff) >= duration;
 }
 
 bool beforeDeadline(uint32_t now, uint32_t deadline) {
@@ -82,9 +83,9 @@ int ControllerState::bluetoothRowCount() const {
     // Row 0: Bluetooth ON/OFF toggle
     // Row 1: + Pair New Device
     // Rows 2..2+N-1: Connected / Paired device cards (when BT enabled)
-    // Last Row: <- Back
+    // Row 2+N: <- Back, Row 2+N+1: Home
     const int peerRows = settings_.btEnabled ? static_cast<int>(blePeers_.size()) : 0;
-    return 2 + peerRows + 1;
+    return 2 + peerRows + 2;
 }
 
 void ControllerState::applyBleMediaMetadata(const MediaTrackInfo& info) {
@@ -120,7 +121,12 @@ int ControllerState::focusedPresetSlotIndex() const {
 
 bool ControllerState::isPresetBackFocused() const {
     const auto slots = dsp_.populatedPresetIndices();
-    return focusedPresetListPos_ >= static_cast<int>(slots.size());
+    return focusedPresetListPos_ == static_cast<int>(slots.size());
+}
+
+bool ControllerState::isPresetHomeFocused() const {
+    const auto slots = dsp_.populatedPresetIndices();
+    return focusedPresetListPos_ >= static_cast<int>(slots.size()) + 1;
 }
 
 void ControllerState::beginBootConnectionWait(uint32_t nowMs) {
@@ -214,6 +220,7 @@ void ControllerState::onWifiCredentialsSaved(uint32_t nowMs) {
 PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
     PendingActions act{};
     if (detents == 0 || isControlsLocked()) return act;
+    if (screen_ == ScreenId::Presets && isPresetSwitching()) return act;
 
     recordActivity(nowMs);
     if (settings_.buzzer == BuzzerMode::AllClicks) {
@@ -254,14 +261,18 @@ PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
         case ScreenId::Presets: {
             const auto slots = dsp_.populatedPresetIndices();
             const int count = static_cast<int>(slots.size());
-            // Last navigable item (index == count) is the Back row!
-            focusedPresetListPos_ = clampInt(focusedPresetListPos_ + static_cast<int>(detents), 0, count);
+            // index == count is Back, index == count + 1 is Home
+            focusedPresetListPos_ = clampInt(focusedPresetListPos_ + static_cast<int>(detents), 0, count + 1);
             break;
         }
 
         case ScreenId::Settings: {
-            const int count = static_cast<int>(SettingsItem::Count);
-            focusedSettingsIdx_ = clampInt(focusedSettingsIdx_ + static_cast<int>(detents), 0, count - 1);
+            if (factoryResetPopupOpen_) {
+                factoryResetPopupIdx_ = clampInt(factoryResetPopupIdx_ + static_cast<int>(detents), 0, 1);
+            } else {
+                const int count = static_cast<int>(SettingsItem::Count);
+                focusedSettingsIdx_ = clampInt(focusedSettingsIdx_ + static_cast<int>(detents), 0, count - 1);
+            }
             break;
         }
 
@@ -293,6 +304,7 @@ PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
 PendingActions ControllerState::onShortPress(uint32_t nowMs) {
     PendingActions act{};
     if (isControlsLocked()) return act;
+    if (screen_ == ScreenId::Presets && isPresetSwitching()) return act;
 
     recordActivity(nowMs);
 
@@ -319,25 +331,42 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
             if (isPresetBackFocused()) {
                 focusedSettingsIdx_ = static_cast<int>(SettingsItem::Presets);
                 screen_ = ScreenId::Settings;
+            } else if (isPresetHomeFocused()) {
+                screen_ = defaultIdleScreen();
             } else {
                 const int targetSlot = focusedPresetSlotIndex();
-                act.sendPreset = true;
-                act.presetToSend = targetSlot;
-                dsp_.activePresetIndex = targetSlot;
-                dsp_.dspSwitching = true;
-
-                if (settings_.afterPreset == PresetAction::Settings) {
-                    focusedSettingsIdx_ = static_cast<int>(SettingsItem::Presets);
-                    screen_ = ScreenId::Settings;
-                } else if (settings_.afterPreset == PresetAction::Home) {
-                    screen_ = defaultIdleScreen();
+                if (targetSlot == dsp_.activePresetIndex) {
+                    // Already active on DSP -> apply afterPreset navigation immediately
+                    if (settings_.afterPreset == PresetAction::Settings) {
+                        focusedSettingsIdx_ = static_cast<int>(SettingsItem::Presets);
+                        screen_ = ScreenId::Settings;
+                    } else if (settings_.afterPreset == PresetAction::Home) {
+                        screen_ = defaultIdleScreen();
+                    }
+                } else {
+                    // Send switch command, stay locked on Presets with loading indicator until DSP confirms
+                    act.sendPreset = true;
+                    act.presetToSend = targetSlot;
+                    presetSwitchPending_ = true;
+                    presetSwitchAcked_ = false;
+                    pendingPresetSlot_ = targetSlot;
+                    presetSwitchStartedMs_ = nowMs;
+                    dsp_.dspSwitching = true;
                 }
-                // PresetAction::Stay keeps user on Presets page with updated active checkmark!
             }
             break;
         }
 
         case ScreenId::Settings: {
+            if (factoryResetPopupOpen_) {
+                const int choice = factoryResetPopupIdx_;
+                factoryResetPopupOpen_ = false;
+                factoryResetPopupIdx_ = 0;
+                if (choice == 1) {
+                    act.factoryReset = true;
+                }
+                break;
+            }
             const auto item = focusedSettingsItem();
             if (item == SettingsItem::Presets) {
                 syncFocusedPresetToActive();
@@ -357,6 +386,9 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
                 screen_ = defaultIdleScreen();
             } else if (item == SettingsItem::Reboot) {
                 act.rebootDevice = true;
+            } else if (item == SettingsItem::FactoryReset) {
+                factoryResetPopupOpen_ = true;
+                factoryResetPopupIdx_ = 0;  // Safe default: Cancel
             } else {
                 cycleSettingItem(item, +1, act);
             }
@@ -380,6 +412,8 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
             } else if (item == WifiMenuItem::Back) {
                 focusedSettingsIdx_ = static_cast<int>(SettingsItem::WifiMenu);
                 screen_ = ScreenId::Settings;
+            } else if (item == WifiMenuItem::Home) {
+                screen_ = defaultIdleScreen();
             }
             break;
         }
@@ -447,11 +481,15 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
                 btPopupPeerIdx_ = focusedBtIdx_ - 2;
                 btPopupIdx_ = 0;
                 btPopupOpen_ = true;
-            } else {
-                // Back row -> exit Bluetooth sub-page
+            } else if (focusedBtIdx_ == backRow) {
+                // Back row -> exit Bluetooth sub-page to Settings
                 act.btStopPairing = true;
                 focusedSettingsIdx_ = static_cast<int>(SettingsItem::BluetoothMenu);
                 screen_ = ScreenId::Settings;
+            } else {
+                // Home row -> exit Bluetooth sub-page to Home
+                act.btStopPairing = true;
+                screen_ = defaultIdleScreen();
             }
             break;
         }
@@ -482,6 +520,7 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
 
 PendingActions ControllerState::onLongPress(uint32_t nowMs) {
     PendingActions act{};
+    if (!isControlsLocked() && screen_ == ScreenId::Presets && isPresetSwitching()) return act;
     recordActivity(nowMs);
 
     if (settings_.buzzer != BuzzerMode::Off) {
@@ -522,9 +561,16 @@ PendingActions ControllerState::onLongPress(uint32_t nowMs) {
         focusedSettingsIdx_ = static_cast<int>(SettingsItem::About);
         screen_ = ScreenId::Settings;
     } else if (screen_ == ScreenId::Settings) {
-        screen_ = defaultIdleScreen();
+        if (factoryResetPopupOpen_) {
+            factoryResetPopupOpen_ = false;
+            factoryResetPopupIdx_ = 0;
+        } else {
+            screen_ = defaultIdleScreen();
+        }
     } else {
         focusedSettingsIdx_ = 0;
+        factoryResetPopupOpen_ = false;
+        factoryResetPopupIdx_ = 0;
         screen_ = ScreenId::Settings;
     }
     return act;
@@ -567,21 +613,16 @@ PendingActions ControllerState::onDoubleTap(uint32_t nowMs) {
 PendingActions ControllerState::onSwipeDown(uint32_t nowMs) {
     PendingActions act{};
     if (isControlsLocked()) return act;
-    // Touch disabled on Settings, Presets, Wi-Fi and Bluetooth menus (rotary wheel + press only)
-    if (screen_ == ScreenId::Settings || screen_ == ScreenId::Presets ||
-        screen_ == ScreenId::WifiMenu || screen_ == ScreenId::BluetoothMenu ||
-        screen_ == ScreenId::About) {
+    // Swipe-down disabled on Master Volume, Subwoofer, and all menu screens
+    if (screen_ != ScreenId::Player) {
         return act;
     }
     recordActivity(nowMs);
-    if (screen_ == ScreenId::MasterVolume || screen_ == ScreenId::SubVolume || screen_ == ScreenId::Player) {
-        if (settings_.buzzer != BuzzerMode::Off) {
-            act.playModeBeep = true;
-        }
-        focusedSettingsIdx_ = 0;
-        screen_ = ScreenId::Settings;
-        return act;
+    if (settings_.buzzer != BuzzerMode::Off) {
+        act.playModeBeep = true;
     }
+    focusedSettingsIdx_ = 0;
+    screen_ = ScreenId::Settings;
     return act;
 }
 
@@ -638,6 +679,7 @@ PendingActions ControllerState::onMediaPrev(uint32_t nowMs) {
 PendingActions ControllerState::onSettingsIconTap(uint32_t nowMs) {
     PendingActions act{};
     if (isControlsLocked()) return act;
+    if (screen_ == ScreenId::Presets && isPresetSwitching()) return act;
     recordActivity(nowMs);
     if (screen_ != ScreenId::Settings) {
         if (settings_.buzzer != BuzzerMode::Off) {
@@ -647,6 +689,12 @@ PendingActions ControllerState::onSettingsIconTap(uint32_t nowMs) {
         screen_ = ScreenId::Settings;
     }
     return act;
+}
+
+bool ControllerState::onWakeTap(uint32_t nowMs) {
+    if (!dimmed_) return false;
+    recordActivity(nowMs);
+    return true;
 }
 
 void ControllerState::closeWifiSetup(uint32_t nowMs) {
@@ -677,12 +725,21 @@ PendingActions ControllerState::tick(uint32_t nowMs) {
         subEchoGuardUntilMs_ = nowMs + kEchoGuardMs;
     }
 
+    // 2b. Safety timeout for preset switch confirmation (prevents permanent lockout on lost packets)
+    if (presetSwitchPending_ && elapsedSince(nowMs, presetSwitchStartedMs_, kPresetSwitchTimeoutMs)) {
+        presetSwitchPending_ = false;
+        presetSwitchAcked_ = false;
+        pendingPresetSlot_ = -1;
+        dsp_.dspSwitching = false;
+        lastActivityMs_ = nowMs;
+    }
+
     // 3. Auto-return to Home (Master Volume) or Player (if Return To == Player && BLE connected)
     const ScreenId returnTarget = defaultIdleScreen();
     const bool isAutoReturnable = (screen_ == ScreenId::MasterVolume ||
                                    screen_ == ScreenId::SubVolume ||
                                    screen_ == ScreenId::Player ||
-                                   screen_ == ScreenId::Presets);
+                                   (screen_ == ScreenId::Presets && !isPresetSwitching()));
     if (!locked && settings_.autoReturnSec > 0 && isAutoReturnable && screen_ != returnTarget &&
         elapsedSince(nowMs, lastActivityMs_, static_cast<uint32_t>(settings_.autoReturnSec) * 1000u)) {
         screen_ = returnTarget;
@@ -730,11 +787,44 @@ void ControllerState::applyRemoteSubVolume(int subVol, int minSub, int maxSub, u
 }
 
 void ControllerState::applyRemoteDspOnly(const GoldhornDspState& remote, uint32_t nowMs) {
-    dsp_.activePresetIndex = remote.activePresetIndex;
-    dsp_.dspSwitching = remote.dspSwitching;
     dsp_.presets = remote.presets;
     dsp_.subAvailable = remote.subAvailable;
     applyRemoteSubVolume(remote.subVolume, remote.subMin, remote.subMax, nowMs);
+
+    if (presetSwitchPending_) {
+        if (remote.dspSwitching) {
+            presetSwitchAcked_ = true;
+            dsp_.dspSwitching = true;
+            return;
+        }
+        const bool confirmed = presetSwitchAcked_ || (remote.activePresetIndex == pendingPresetSlot_);
+        if (!confirmed) {
+            // Unrelated status frame arrived before DSP started/finished switching -> keep loading
+            dsp_.dspSwitching = true;
+            return;
+        }
+
+        // DSP confirmed preset switch!
+        presetSwitchPending_ = false;
+        presetSwitchAcked_ = false;
+        pendingPresetSlot_ = -1;
+        dsp_.activePresetIndex = remote.activePresetIndex;
+        dsp_.dspSwitching = false;
+        recordActivity(nowMs);
+
+        if (screen_ == ScreenId::Presets) {
+            if (settings_.afterPreset == PresetAction::Settings) {
+                focusedSettingsIdx_ = static_cast<int>(SettingsItem::Presets);
+                screen_ = ScreenId::Settings;
+            } else if (settings_.afterPreset == PresetAction::Home) {
+                screen_ = defaultIdleScreen();
+            }
+        }
+        return;
+    }
+
+    dsp_.activePresetIndex = remote.activePresetIndex;
+    dsp_.dspSwitching = remote.dspSwitching;
 }
 
 void ControllerState::applyRemoteDspState(const GoldhornDspState& remote, uint32_t nowMs) {
@@ -799,6 +889,7 @@ void ControllerState::cycleSettingItem(SettingsItem item, int dir, PendingAction
         case SettingsItem::BluetoothMenu:
         case SettingsItem::About:
         case SettingsItem::Reboot:
+        case SettingsItem::FactoryReset:
         case SettingsItem::Back:
         case SettingsItem::Count:
             break;

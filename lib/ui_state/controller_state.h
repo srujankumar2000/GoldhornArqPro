@@ -82,6 +82,12 @@ enum class SettingsItem : uint8_t {
     Count,
 };
 
+enum class WifiUiState : uint8_t {
+    NotConnected = 0,
+    Connecting,
+    Connected,
+};
+
 enum class WifiMenuItem : uint8_t {
     SetupQr = 0,
     Reconnect,
@@ -137,6 +143,7 @@ struct PendingActions {
     bool enterWifiSetup = false;
     bool exitWifiSetup = false;
     bool reconnectWifi = false;
+    bool disconnectWifi = false;
     bool resetWifi = false;
     bool btSetEnabled = false;
     bool btEnabledValue = true;
@@ -239,6 +246,19 @@ public:
     SettingsItem focusedSettingsItem() const { return static_cast<SettingsItem>(focusedSettingsIdx_); }
     bool isFactoryResetPopupOpen() const { return factoryResetPopupOpen_; }
     int factoryResetPopupIndex() const { return factoryResetPopupIdx_; }
+    void setWifiUiState(WifiUiState st, bool hasSavedWifi = false);
+    WifiUiState wifiUiState() const { return wifiUiState_; }
+    bool wifiHasSaved() const { return wifiHasSaved_; }
+    int wifiMenuRowCount() const {
+        if (wifiUiState_ == WifiUiState::Connected) return 4;
+        if (wifiUiState_ == WifiUiState::NotConnected && wifiHasSaved_) return 4;
+        return 3;
+    }
+    int focusedWifiRowIndex() const { return focusedWifiIdx_; }
+    bool isWifiForgetPopupOpen() const { return wifiForgetPopupOpen_; }
+    int wifiForgetPopupIndex() const { return wifiForgetPopupIdx_; }
+    int focusedAboutIndex() const { return focusedAboutIdx_; }
+    bool isAboutDetailsOpen() const { return aboutDetailsOpen_; }
     WifiMenuItem focusedWifiMenuItem() const { return static_cast<WifiMenuItem>(focusedWifiIdx_); }
     int focusedBluetoothRow() const { return focusedBtIdx_; }
     int bluetoothRowCount() const;
@@ -268,6 +288,12 @@ private:
     bool factoryResetPopupOpen_ = false;
     int factoryResetPopupIdx_ = 0;  // 0 = Cancel (safe default), 1 = Confirm Reset
     int focusedWifiIdx_ = 0;
+    WifiUiState wifiUiState_ = WifiUiState::NotConnected;
+    bool wifiHasSaved_ = false;
+    bool wifiForgetPopupOpen_ = false;
+    int wifiForgetPopupIdx_ = 0;  // 0 = Cancel (safe default), 1 = Forget
+    int focusedAboutIdx_ = 0;     // 0 = Back (default), 1 = More (Device Info)
+    bool aboutDetailsOpen_ = false;
     int focusedBtIdx_ = 0;
     bool btPopupOpen_ = false;
     int btPopupIdx_ = 0;

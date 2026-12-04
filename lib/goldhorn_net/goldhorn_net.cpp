@@ -1,5 +1,6 @@
 #include "goldhorn_net.h"
 
+#include "app_config.h"
 #include "net_log.h"
 
 namespace goldhorn {
@@ -120,6 +121,7 @@ void GoldhornNetClient::begin(const char* ssid, const char* pass, const char* ho
     dspIdleRx_.reserve(128);
 
     registerWifiEventLogger();
+    WiFi.setHostname("Arq-Pro");
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     // ESP32-S3 hardware Wi-Fi/BLE coexistence requires WIFI_PS_MIN_MODEM (WIFI_PS_NONE aborts coex_core_enable)
@@ -248,6 +250,11 @@ void GoldhornNetClient::manageWifi(uint32_t nowMs) {
 }
 
 void GoldhornNetClient::manageSockets(uint32_t nowMs) {
+#if TEST_MODE
+    // Desk test mode on non-DSP Wi-Fi: skip TCP retries to 192.168.8.1 so UI never stalls
+    (void)nowMs;
+    return;
+#endif
     if (mpdCmd_.connected() && mpdIdle_.connected() && dspCmd_.connected() && dspIdle_.connected()) {
         return;
     }

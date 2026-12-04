@@ -48,6 +48,13 @@ ScreenId ControllerState::defaultIdleScreen() const {
     return bleConnected_ ? ScreenId::Player : ScreenId::MasterVolume;
 }
 
+void ControllerState::setWifiUiState(WifiUiState st, bool hasSavedWifi) {
+    if (wifiUiState_ == st && wifiHasSaved_ == hasSavedWifi) return;
+    wifiUiState_ = st;
+    wifiHasSaved_ = hasSavedWifi;
+    focusedWifiIdx_ = clampInt(focusedWifiIdx_, 0, wifiMenuRowCount() - 1);
+}
+
 void ControllerState::setBleConnected(bool connected, uint32_t nowMs) {
     if (bleConnected_ == connected) return;
     bleConnected_ = connected;
@@ -277,8 +284,12 @@ PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
         }
 
         case ScreenId::WifiMenu: {
-            const int count = static_cast<int>(WifiMenuItem::Count);
-            focusedWifiIdx_ = clampInt(focusedWifiIdx_ + static_cast<int>(detents), 0, count - 1);
+            if (wifiForgetPopupOpen_) {
+                wifiForgetPopupIdx_ = clampInt(wifiForgetPopupIdx_ + static_cast<int>(detents), 0, 1);
+            } else {
+                const int count = wifiMenuRowCount();
+                focusedWifiIdx_ = clampInt(focusedWifiIdx_ + static_cast<int>(detents), 0, count - 1);
+            }
             break;
         }
 
@@ -294,6 +305,11 @@ PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
         }
 
         case ScreenId::About:
+            if (!aboutDetailsOpen_) {
+                focusedAboutIdx_ = clampInt(focusedAboutIdx_ + static_cast<int>(detents), 0, 1);
+            }
+            break;
+
         case ScreenId::WifiSetup:
             break;
     }
@@ -373,6 +389,8 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
                 screen_ = ScreenId::Presets;
             } else if (item == SettingsItem::WifiMenu) {
                 focusedWifiIdx_ = 0;
+                wifiForgetPopupOpen_ = false;
+                wifiForgetPopupIdx_ = 0;
                 screen_ = ScreenId::WifiMenu;
             } else if (item == SettingsItem::BluetoothMenu) {
                 focusedBtIdx_ = 0;
@@ -381,6 +399,8 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
                 btPopupPeerIdx_ = -1;
                 screen_ = ScreenId::BluetoothMenu;
             } else if (item == SettingsItem::About) {
+                focusedAboutIdx_ = 0;  // Default focus on Back (rotary +1 = More -> Device Info)
+                aboutDetailsOpen_ = false;
                 screen_ = ScreenId::About;
             } else if (item == SettingsItem::Back) {
                 screen_ = defaultIdleScreen();
@@ -396,24 +416,79 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
         }
 
         case ScreenId::WifiMenu: {
-            const auto item = focusedWifiMenuItem();
-            if (item == WifiMenuItem::SetupQr) {
-                wifiSetupFromSettings_ = true;
-                screen_ = ScreenId::WifiSetup;
-                act.enterWifiSetup = true;
-            } else if (item == WifiMenuItem::Reconnect) {
-                act.reconnectWifi = true;
-            } else if (item == WifiMenuItem::ResetWifi) {
-                wifiSetupFromSettings_ = false;
-                everConnected_ = false;
-                screen_ = ScreenId::WifiSetup;
-                act.resetWifi = true;
-                act.enterWifiSetup = true;
-            } else if (item == WifiMenuItem::Back) {
-                focusedSettingsIdx_ = static_cast<int>(SettingsItem::WifiMenu);
-                screen_ = ScreenId::Settings;
-            } else if (item == WifiMenuItem::Home) {
-                screen_ = defaultIdleScreen();
+            if (wifiForgetPopupOpen_) {
+                const int choice = wifiForgetPopupIdx_;
+                wifiForgetPopupOpen_ = false;
+                wifiForgetPopupIdx_ = 0;
+                if (choice == 1) {
+                    everConnected_ = false;
+                    act.resetWifi = true;
+                    wifiUiState_ = WifiUiState::NotConnected;
+                    wifiHasSaved_ = false;
+                    focusedWifiIdx_ = 0;
+                }
+                break;
+            }
+            if (wifiUiState_ == WifiUiState::Connected) {
+                if (focusedWifiIdx_ == 0) {
+                    // Disconnect
+                    act.disconnectWifi = true;
+                    wifiUiState_ = WifiUiState::NotConnected;
+                    focusedWifiIdx_ = 0;
+                } else if (focusedWifiIdx_ == 1) {
+                    // Forget Network -> open confirmation popup (safe default: Cancel)
+                    wifiForgetPopupOpen_ = true;
+                    wifiForgetPopupIdx_ = 0;
+                } else if (focusedWifiIdx_ == 2) {
+                    // Back
+                    focusedSettingsIdx_ = static_cast<int>(SettingsItem::WifiMenu);
+                    screen_ = ScreenId::Settings;
+                } else {
+                    // Home
+                    screen_ = defaultIdleScreen();
+                }
+            } else if (wifiUiState_ == WifiUiState::Connecting) {
+                if (focusedWifiIdx_ == 0) {
+                    // Cancel Connect
+                    act.disconnectWifi = true;
+                    wifiUiState_ = WifiUiState::NotConnected;
+                    focusedWifiIdx_ = 0;
+                } else if (focusedWifiIdx_ == 1) {
+                    // Back
+                    focusedSettingsIdx_ = static_cast<int>(SettingsItem::WifiMenu);
+                    screen_ = ScreenId::Settings;
+                } else {
+                    // Home
+                    screen_ = defaultIdleScreen();
+                }
+            } else if (wifiHasSaved_) {
+                // NotConnected with saved Wi-Fi: 0 = Reconnect, 1 = Setup Wi-Fi, 2 = Back, 3 = Home
+                if (focusedWifiIdx_ == 0) {
+                    act.reconnectWifi = true;
+                    wifiUiState_ = WifiUiState::Connecting;
+                    focusedWifiIdx_ = 0;
+                } else if (focusedWifiIdx_ == 1) {
+                    wifiSetupFromSettings_ = true;
+                    screen_ = ScreenId::WifiSetup;
+                    act.enterWifiSetup = true;
+                } else if (focusedWifiIdx_ == 2) {
+                    focusedSettingsIdx_ = static_cast<int>(SettingsItem::WifiMenu);
+                    screen_ = ScreenId::Settings;
+                } else {
+                    screen_ = defaultIdleScreen();
+                }
+            } else {
+                // NotConnected with no saved Wi-Fi: 0 = Setup Wi-Fi, 1 = Back, 2 = Home
+                if (focusedWifiIdx_ == 0) {
+                    wifiSetupFromSettings_ = true;
+                    screen_ = ScreenId::WifiSetup;
+                    act.enterWifiSetup = true;
+                } else if (focusedWifiIdx_ == 1) {
+                    focusedSettingsIdx_ = static_cast<int>(SettingsItem::WifiMenu);
+                    screen_ = ScreenId::Settings;
+                } else {
+                    screen_ = defaultIdleScreen();
+                }
             }
             break;
         }
@@ -495,8 +570,14 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
         }
 
         case ScreenId::About:
-            focusedSettingsIdx_ = static_cast<int>(SettingsItem::About);
-            screen_ = ScreenId::Settings;
+            if (aboutDetailsOpen_) {
+                aboutDetailsOpen_ = false;
+            } else if (focusedAboutIdx_ == 1) {
+                aboutDetailsOpen_ = true;
+            } else {
+                focusedSettingsIdx_ = static_cast<int>(SettingsItem::About);
+                screen_ = ScreenId::Settings;
+            }
             break;
 
         case ScreenId::WifiSetup:
@@ -546,8 +627,13 @@ PendingActions ControllerState::onLongPress(uint32_t nowMs) {
             wifiSetupFromSettings_ = false;
         }
     } else if (screen_ == ScreenId::WifiMenu) {
-        focusedSettingsIdx_ = static_cast<int>(SettingsItem::WifiMenu);
-        screen_ = ScreenId::Settings;
+        if (wifiForgetPopupOpen_) {
+            wifiForgetPopupOpen_ = false;
+            wifiForgetPopupIdx_ = 0;
+        } else {
+            focusedSettingsIdx_ = static_cast<int>(SettingsItem::WifiMenu);
+            screen_ = ScreenId::Settings;
+        }
     } else if (screen_ == ScreenId::BluetoothMenu) {
         if (btPopupOpen_) {
             btPopupOpen_ = false;
@@ -558,8 +644,12 @@ PendingActions ControllerState::onLongPress(uint32_t nowMs) {
             screen_ = ScreenId::Settings;
         }
     } else if (screen_ == ScreenId::About) {
-        focusedSettingsIdx_ = static_cast<int>(SettingsItem::About);
-        screen_ = ScreenId::Settings;
+        if (aboutDetailsOpen_) {
+            aboutDetailsOpen_ = false;
+        } else {
+            focusedSettingsIdx_ = static_cast<int>(SettingsItem::About);
+            screen_ = ScreenId::Settings;
+        }
     } else if (screen_ == ScreenId::Settings) {
         if (factoryResetPopupOpen_) {
             factoryResetPopupOpen_ = false;

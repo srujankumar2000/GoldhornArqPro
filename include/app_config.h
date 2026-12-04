@@ -1,9 +1,10 @@
 #pragma once
 
-#define APP_NAME               "Goldhorn Arq Pro"
+#define APP_NAME               "Arq Pro"
 #define APP_SHORT_NAME         "ARQ PRO"
 #define APP_VERSION            "2026.1.0"
 #define APP_CREATOR            "Sai Srujan Kumar Dommati"
 
-// Set to 1 for desk/bench testing without the Goldhorn car DSP powered on (0 = full car Wi-Fi gating)
-#define BENCH_BYPASS_WIFI_GATE 1
+// 0 = No (Production / Car mode: full Wi-Fi gating + require valid Goldhorn DSP on TCP :3331)
+// 1 = Yes (Desk / Bench test mode: bypass Wi-Fi gate, seed sample presets, allow any Wi-Fi without DSP check)
+#define TEST_MODE 1

@@ -23,47 +23,6 @@ constexpr pcnt_unit_t kEncoderPcntUnit = PCNT_UNIT_0;
 constexpr int32_t kEncoderEdgesPerDetent = 2;
 constexpr uint16_t kEncoderGlitchFilterApbCycles = 1023;  // ~12.8 us hardware glitch filter at 80 MHz APB
 
-// Exact SH8601 QSPI init sequence (for Rev 1 LILYGO T-Encoder Pro DXQ120MYB2416A).
-// Shares identical CASET/PASET/RAMWR/0x51 brightness registers with CO5300.
-class TEncoderSH8601 : public Arduino_CO5300 {
-public:
-    using Arduino_CO5300::Arduino_CO5300;
-
-protected:
-    void tftInit() override {
-        if (_rst != GFX_NOT_DEFINED) {
-            pinMode(_rst, OUTPUT);
-            digitalWrite(_rst, HIGH);
-            delay(10);
-            digitalWrite(_rst, LOW);
-            delay(200);
-            digitalWrite(_rst, HIGH);
-            delay(200);
-        } else {
-            _bus->sendCommand(0x01);
-            delay(200);
-        }
-
-        static const uint8_t kSh8601InitOps[] = {
-            BEGIN_WRITE,
-            WRITE_COMMAND_8, 0x11,        // SLPOUT
-            END_WRITE,
-            DELAY, 120,
-            BEGIN_WRITE,
-            WRITE_COMMAND_8, 0x13,        // NORON
-            WRITE_COMMAND_8, 0x20,        // INVOFF
-            WRITE_C8_D8, 0x3A, 0x05,      // PIXFMT 16-bit RGB565
-            WRITE_COMMAND_8, 0x29,        // DISPON
-            WRITE_C8_D8, 0x53, 0x28,      // WCTRLD1 brightness & dimming on
-            WRITE_C8_D8, 0x51, 0xD0,      // WDBRIGHTNESSVALNOR
-            WRITE_C8_D8, 0x58, 0x00,      // WCE off
-            END_WRITE,
-            DELAY, 10,
-        };
-        _bus->batchOperation(kSh8601InitOps, sizeof(kSh8601InitOps));
-    }
-};
-
 }  // namespace
 
 const char* BoardHal::revisionName() const {
@@ -137,27 +96,18 @@ void BoardHal::scanI2C() {
 }
 
 bool BoardHal::initDisplay() {
-    bus_ = new Arduino_ESP32QSPI(
-        LCD_CS,
-        LCD_SCLK,
-        LCD_SDIO0,
-        LCD_SDIO1,
-        LCD_SDIO2,
-        LCD_SDIO3
-    );
+    gfx_ = new goldhorn::AmoledQspiDisplay();
+    const auto panel = (revision_ == BoardRevision::Rev2_CO5300_CST816)
+                           ? goldhorn::AmoledPanelType::CO5300
+                           : goldhorn::AmoledPanelType::SH8601;
 
-    if (revision_ == BoardRevision::Rev2_CO5300_CST816) {
-        gfx_ = new Arduino_CO5300(bus_, LCD_RST, 0 /* rotation */, false /* ips */, LCD_WIDTH, LCD_HEIGHT);
-    } else {
-        gfx_ = new TEncoderSH8601(bus_, LCD_RST, 0 /* rotation */, false /* ips */, LCD_WIDTH, LCD_HEIGHT);
-    }
-
-    if (!gfx_->begin(80000000)) {
-        Serial.println("[HAL] ERROR: gfx_->begin() failed!");
+    if (!gfx_->begin(panel, LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3,
+                     LCD_RST, LCD_WIDTH, LCD_HEIGHT, 80000000)) {
+        Serial.println("[HAL] ERROR: AmoledQspiDisplay::begin() failed!");
         return false;
     }
 
-    gfx_->fillScreen(BLACK);
+    gfx_->fillScreen(0x0000);
     setBrightness(brightness_);
     return true;
 }
@@ -237,14 +187,14 @@ void BoardHal::initBuzzer() {
 void BoardHal::setBrightness(uint8_t level) {
     brightness_ = level;
     if (!gfx_) return;
-    static_cast<Arduino_CO5300*>(gfx_)->setBrightness(level);
+    gfx_->setBrightness(level);
 }
 
 void BoardHal::powerOffDisplay() {
     ledcWriteTone(kBuzzerLedcChannel, 0);
     buzzerActive_ = false;
     if (gfx_) {
-        static_cast<Arduino_CO5300*>(gfx_)->setBrightness(0);
+        gfx_->setBrightness(0);
         gfx_->displayOff();
         delay(20);
     }

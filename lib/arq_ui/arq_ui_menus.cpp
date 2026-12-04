@@ -90,31 +90,22 @@ void ArqUi::buildPresetsLayer() {
         presetCheckLabels_[i] = chkLbl;
     }
 
-    presetBackRow_ = lv_obj_create(presetsList_);
-    lv_obj_remove_style_all(presetBackRow_);
-    lv_obj_set_size(presetBackRow_, 292, 54);
-    styleCardIdle(presetBackRow_, 16);
-    lv_obj_set_style_pad_hor(presetBackRow_, 14, 0);
-    lv_obj_clear_flag(presetBackRow_, LV_OBJ_FLAG_SCROLLABLE);
+    // Circular side-by-side Back & Home buttons with generous space above
+    presetNavRow_ = lv_obj_create(presetsList_);
+    lv_obj_remove_style_all(presetNavRow_);
+    lv_obj_set_size(presetNavRow_, 292, 102);
+    lv_obj_set_style_pad_top(presetNavRow_, 18, 0);
+    lv_obj_set_layout(presetNavRow_, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(presetNavRow_, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(presetNavRow_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(presetNavRow_, 20, 0);
+    lv_obj_clear_flag(presetNavRow_, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
-    presetBackLabel_ = lv_label_create(presetBackRow_);
-    lv_obj_set_style_text_font(presetBackLabel_, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(presetBackLabel_, lv_color_hex(kColRaceRed), 0);
-    lv_label_set_text(presetBackLabel_, LV_SYMBOL_LEFT "  Back");
-    lv_obj_align(presetBackLabel_, LV_ALIGN_LEFT_MID, 2, 0);
+    presetBackRow_ = createCircleNavBtn(presetNavRow_, LV_SYMBOL_LEFT, "Back", &presetBackLabel_);
+    presetHomeRow_ = createCircleNavBtn(presetNavRow_, LV_SYMBOL_HOME, "Home", &presetHomeLabel_);
 
-    presetHomeRow_ = lv_obj_create(presetsList_);
-    lv_obj_remove_style_all(presetHomeRow_);
-    lv_obj_set_size(presetHomeRow_, 292, 54);
-    styleCardIdle(presetHomeRow_, 16);
-    lv_obj_set_style_pad_hor(presetHomeRow_, 14, 0);
-    lv_obj_clear_flag(presetHomeRow_, LV_OBJ_FLAG_SCROLLABLE);
-
-    presetHomeLabel_ = lv_label_create(presetHomeRow_);
-    lv_obj_set_style_text_font(presetHomeLabel_, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(presetHomeLabel_, lv_color_hex(kColSilver), 0);
-    lv_label_set_text(presetHomeLabel_, LV_SYMBOL_HOME "  Home");
-    lv_obj_align(presetHomeLabel_, LV_ALIGN_LEFT_MID, 2, 0);
+    styleNavPill(presetBackRow_, presetBackLabel_, false);
+    styleNavPill(presetHomeRow_, presetHomeLabel_, false);
 
     presetDownChev_ = lv_label_create(presetsLayer_);
     lv_obj_set_style_text_font(presetDownChev_, &lv_font_montserrat_16, 0);
@@ -218,32 +209,19 @@ void ArqUi::updatePresets(const ControllerState& ctrl) {
     }
 
     const bool backFocused = ctrl.isPresetBackFocused();
-    if (backFocused) {
-        styleCardFocusRed(presetBackRow_, 16);
-        lv_obj_set_style_text_color(presetBackLabel_, lv_color_hex(kColWhite), 0);
-    } else {
-        styleCardIdle(presetBackRow_, 16);
-        lv_obj_set_style_text_color(presetBackLabel_, lv_color_hex(kColRaceRed), 0);
-    }
-
     const bool homeFocused = ctrl.isPresetHomeFocused();
-    if (homeFocused) {
-        styleCardFocusRed(presetHomeRow_, 16);
-        lv_obj_set_style_text_color(presetHomeLabel_, lv_color_hex(kColWhite), 0);
-    } else {
-        styleCardIdle(presetHomeRow_, 16);
-        lv_obj_set_style_text_color(presetHomeLabel_, lv_color_hex(kColSilver), 0);
-    }
+    styleNavPill(presetBackRow_, presetBackLabel_, backFocused);
+    styleNavPill(presetHomeRow_, presetHomeLabel_, homeFocused);
 
-    updateScrollBar(presetScrollThumb_, presetUpChev_, presetDownChev_, focusedPos, visiblePresetCount_ + 2);
-    if (focusedPos != lastFocusedPresetPos_) {
-        lastFocusedPresetPos_ = focusedPos;
-        if (homeFocused) {
-            lv_obj_scroll_to_view(presetHomeRow_, LV_ANIM_ON);
-        } else if (backFocused) {
-            lv_obj_scroll_to_view(presetBackRow_, LV_ANIM_ON);
+    const int visualPos = (homeFocused || backFocused) ? visiblePresetCount_ : focusedPos;
+    updateScrollBar(presetScrollThumb_, presetUpChev_, presetDownChev_, visualPos, visiblePresetCount_ + 1);
+    if (visualPos != lastFocusedPresetPos_) {
+        const lv_anim_enable_t anim = (lastFocusedPresetPos_ < 0) ? LV_ANIM_OFF : LV_ANIM_ON;
+        lastFocusedPresetPos_ = visualPos;
+        if (homeFocused || backFocused) {
+            lv_obj_scroll_to_view(presetNavRow_, anim);
         } else if (focusedPos >= 0 && focusedPos < visiblePresetCount_) {
-            lv_obj_scroll_to_view(presetRows_[focusedPos], LV_ANIM_ON);
+            lv_obj_scroll_to_view(presetRows_[focusedPos], anim);
         }
     }
 }
@@ -382,13 +360,13 @@ void ArqUi::buildSettingsLayer() {
 
         lv_obj_t* iconLbl = lv_label_create(row);
         lv_obj_set_style_text_font(iconLbl, isCardTwoRow ? &lv_font_montserrat_20 : &lv_font_montserrat_22, 0);
-        lv_obj_set_style_text_color(iconLbl, lv_color_hex((isBackRow || isDangerRow) ? kColRaceRed : kColWhite), 0);
+        lv_obj_set_style_text_color(iconLbl, lv_color_hex(isDangerRow ? kColRaceRed : kColWhite), 0);
         lv_label_set_text(iconLbl, kIcons[i]);
 
         lv_obj_t* keyLbl = lv_label_create(row);
         lv_obj_set_style_text_font(keyLbl, isCardTwoRow ? &lv_font_montserrat_20 : &lv_font_montserrat_22, 0);
         lv_obj_set_style_text_color(keyLbl,
-            lv_color_hex(isBackRow ? kColRaceRed : (isCardTwoRow ? kColSilver : kColWhite)), 0);
+            lv_color_hex(isCardTwoRow ? kColSilver : kColWhite), 0);
         if (isCardTwoRow) lv_obj_set_style_text_letter_space(keyLbl, 1, 0);
         lv_label_set_text(keyLbl, kTitles[i]);
 
@@ -621,8 +599,9 @@ void ArqUi::updateSettings(const ControllerState& ctrl, const NetStatusView& net
 
     updateScrollBar(settingScrollThumb_, settingUpChev_, settingDownChev_, focused, kSettingsRows);
     if (focused != lastFocusedSetting_ && focused >= 0 && focused < kSettingsRows) {
+        const lv_anim_enable_t anim = (lastFocusedSetting_ < 0) ? LV_ANIM_OFF : LV_ANIM_ON;
         lastFocusedSetting_ = focused;
-        lv_obj_scroll_to_view(settingRows_[focused], LV_ANIM_ON);
+        lv_obj_scroll_to_view(settingRows_[focused], anim);
     }
 
     if (factoryResetPopup_) {

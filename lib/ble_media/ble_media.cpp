@@ -257,7 +257,7 @@ void BleMediaController::begin(bool enabled, const std::string& preferredAddr) {
 
     gHid = new NimBLEHIDDevice(gServer);
     gInputReport = gHid->inputReport(1);
-    gHid->manufacturer()->setValue("Goldhorn Arq Pro");
+    gHid->manufacturer()->setValue("Arq-Pro");
     gHid->pnp(0x02, 0x16C0, 0x05DF, 0x0100);
     gHid->hidInfo(0x00, 0x01);
     gHid->reportMap(const_cast<uint8_t*>(kConsumerHidReportMap), sizeof(kConsumerHidReportMap));

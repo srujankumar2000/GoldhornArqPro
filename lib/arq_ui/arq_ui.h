@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Arduino.h>
-#include <Arduino_GFX_Library.h>
 #include <lvgl.h>
+#include "amoled_qspi.h"
 #include "boot_anim.h"
 #include "controller_state.h"
 #include "goldhorn_net.h"
@@ -14,7 +14,9 @@ struct NetStatusView {
     int32_t rssi = 0;
     const char* hostIp = "192.168.8.1";
     const char* ssid = "";
-    const char* qrPayload = "WIFI:T:nopass;S:Goldhorn-Arq-Setup;;";
+    const char* deviceIp = "";
+    const char* deviceMac = "";
+    const char* qrPayload = "WIFI:T:nopass;S:Arq-Pro-Setup;;";
     int portalClients = 0;
     bool bleConnected = false;
     bool blePairing = false;
@@ -36,7 +38,7 @@ struct UiTapResult {
 
 class ArqUi {
 public:
-    bool begin(Arduino_GFX* display);
+    bool begin(AmoledQspiDisplay* display);
 
     void startBootAnimation();
     bool isBootAnimating() const;
@@ -72,6 +74,7 @@ private:
     void cancelAllLayerAnims(lv_obj_t* keepVisibleA, lv_obj_t* keepVisibleB);
     bool captureLayerSnapshot(lv_obj_t* layer, uint16_t* dst, bool includeBezel);
     void startSlideTransition(uint16_t* outBuf, lv_obj_t* incoming, lv_coord_t dx, lv_coord_t dy, uint16_t durationMs = 220);
+    void startCrossfadeTransition(uint16_t* outBuf, lv_obj_t* incoming, uint16_t durationMs = 420);
     bool stepSlideTransition(uint32_t now);
     void cancelSlideTransition(bool invalidateScreen);
     void resetGaugeTextAnims();
@@ -83,6 +86,7 @@ private:
     void updateSettings(const ControllerState& ctrl, const NetStatusView& net);
     void updateWifiMenu(const ControllerState& ctrl, const NetStatusView& net);
     void updateBluetoothMenu(const ControllerState& ctrl, const NetStatusView& net);
+    void updateAbout(const ControllerState& ctrl, const NetStatusView& net);
     void updateWifiSetup(const NetStatusView& net);
     void updateOverlays(const ControllerState& ctrl, const NetStatusView& net);
 
@@ -90,7 +94,7 @@ private:
     lv_disp_drv_t dispDrv_{};
     lv_color_t* buf1_ = nullptr;
     lv_color_t* buf2_ = nullptr;
-    Arduino_GFX* display_ = nullptr;
+    AmoledQspiDisplay* display_ = nullptr;
     BootRlePlayer bootPlayer_{};
 
     // Root stage + dark metallic edge ring + 7 screen layers
@@ -113,10 +117,9 @@ private:
     lv_obj_t* needleLine_ = nullptr;
     lv_point_t needlePts_[2] = {};
     lv_obj_t* arqProImg_ = nullptr;
-    lv_obj_t* goldhornImg_ = nullptr;
-    lv_obj_t* divLeft_ = nullptr;
-    lv_obj_t* divRight_ = nullptr;
-    lv_obj_t* modeLabel_ = nullptr;
+    lv_obj_t* gaugeStripesImg_ = nullptr;
+    lv_obj_t* gaugeTitleImg_ = nullptr;
+    lv_obj_t* gaugeSubImg_ = nullptr;
     lv_obj_t* valueBox_ = nullptr;
     lv_obj_t* valueLabel_ = nullptr;
     lv_obj_t* muteTextImg_ = nullptr;
@@ -153,6 +156,7 @@ private:
     lv_obj_t* presetRows_[kPresetSlotCount] = {};
     lv_obj_t* presetNameLabels_[kPresetSlotCount] = {};
     lv_obj_t* presetCheckLabels_[kPresetSlotCount] = {};
+    lv_obj_t* presetNavRow_ = nullptr;
     lv_obj_t* presetBackRow_ = nullptr;
     lv_obj_t* presetBackLabel_ = nullptr;
     lv_obj_t* presetHomeRow_ = nullptr;
@@ -185,14 +189,34 @@ private:
     lv_obj_t* factoryResetBtns_[2] = {};
     lv_obj_t* factoryResetBtnLabels_[2] = {};
 
-    // Dedicated Wi-Fi sub-page widgets (4 crisp rows fit with zero scrolling)
-    static constexpr int kWifiMenuRows = static_cast<int>(WifiMenuItem::Count);
+    // Dedicated 3-state Wi-Fi sub-page widgets (Connected / Connecting / Not Connected)
+    static constexpr int kWifiActionBtns = 2;
+    lv_obj_t* wifiHeroCard_ = nullptr;
+    lv_obj_t* wifiHeroTitle_ = nullptr;
     lv_obj_t* wifiMenuStatusLabel_ = nullptr;
-    lv_obj_t* wifiMenuRows_[kWifiMenuRows] = {};
-    lv_obj_t* wifiMenuIconLabels_[kWifiMenuRows] = {};
-    lv_obj_t* wifiMenuKeyLabels_[kWifiMenuRows] = {};
-    lv_obj_t* wifiMenuValLabels_[kWifiMenuRows] = {};
+    lv_obj_t* wifiConnDots_[3] = {};
+    lv_obj_t* wifiMenuRows_[kWifiActionBtns] = {};
+    lv_obj_t* wifiMenuIconLabels_[kWifiActionBtns] = {};
+    lv_obj_t* wifiMenuKeyLabels_[kWifiActionBtns] = {};
+    lv_obj_t* wifiMenuValLabels_[kWifiActionBtns] = {};
+    lv_obj_t* wifiBackBtn_ = nullptr;
+    lv_obj_t* wifiBackLabel_ = nullptr;
+    lv_obj_t* wifiHomeBtn_ = nullptr;
+    lv_obj_t* wifiHomeLabel_ = nullptr;
+    lv_obj_t* wifiForgetPopup_ = nullptr;
+    lv_obj_t* wifiForgetBtns_[2] = {};
+    lv_obj_t* wifiForgetBtnLabels_[2] = {};
     uint32_t lastWifiMenuHash_ = 0;
+
+    // About screen + Device Info overlay
+    lv_obj_t* aboutBackBtn_ = nullptr;
+    lv_obj_t* aboutBackLabel_ = nullptr;
+    lv_obj_t* aboutMoreBtn_ = nullptr;
+    lv_obj_t* aboutMoreLabel_ = nullptr;
+    lv_obj_t* aboutDetailsModal_ = nullptr;
+    lv_obj_t* aboutIpValLabel_ = nullptr;
+    lv_obj_t* aboutMacValLabel_ = nullptr;
+    uint32_t lastAboutHash_ = 0;
 
     // Dedicated Motorsport Bluetooth sub-page (toggle, Pair New, Connected/Paired devices, action popup)
     lv_obj_t* btList_ = nullptr;
@@ -208,6 +232,7 @@ private:
     lv_obj_t* btPeerIconLabels_[kMaxBlePeers] = {};
     lv_obj_t* btPeerNameLabels_[kMaxBlePeers] = {};
     lv_obj_t* btPeerMoreBtns_[kMaxBlePeers] = {};
+    lv_obj_t* btNavRow_ = nullptr;
     lv_obj_t* btBackRow_ = nullptr;
     lv_obj_t* btBackLabel_ = nullptr;
     lv_obj_t* btHomeRow_ = nullptr;
@@ -244,8 +269,9 @@ private:
     uint32_t lastArcTickMs_ = 0;
     bool needleShouldShow_ = true;
 
-    // Hardware-accelerated PSRAM snapshot slide transition (~55-60 FPS)
+    // Hardware-accelerated PSRAM snapshot slide / crossfade transition (~55-60 FPS)
     bool slideActive_ = false;
+    bool slideCrossfade_ = false;
     uint16_t* slideOutBuf_ = nullptr;
     uint16_t* slideInBuf_ = nullptr;
     lv_coord_t slideDx_ = 0;

@@ -19,10 +19,7 @@ constexpr uint32_t kColWhite         = 0xFFFFFF;
 constexpr uint32_t kColSilver        = 0xDCE1E8;
 constexpr uint32_t kColMutedText     = 0x9BA2AE;
 constexpr uint32_t kColCardBgLeft    = 0x13151A;
-constexpr uint32_t kColCardBgRight   = 0x1B1E25;
 constexpr uint32_t kColCardBorder    = 0x252831;
-constexpr uint32_t kColSettingFocusL = 0x48070D;  // Deep crimson glow (left)
-constexpr uint32_t kColSettingFocusR = 0x1A0507;  // Subtle dark crimson (right)
 constexpr uint32_t kColScrollTrack   = 0x22252C;
 
 // Smooth Motorsport Arc Geometry (350x350, 12px stroke, 276-deg sweep framing ARQ [PRO])
@@ -104,6 +101,38 @@ inline void styleCardFocusCrimson(lv_obj_t* row, lv_coord_t radius, bool subtleT
     lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(row, lv_color_hex(kColRaceRed), 0);
     lv_obj_set_style_border_width(row, 2, 0);
+}
+
+inline lv_obj_t* createCircleNavBtn(lv_obj_t* parent, const char* icon, const char* text, lv_obj_t** outTextLbl = nullptr) {
+    lv_obj_t* btn = lv_obj_create(parent);
+    lv_obj_remove_style_all(btn);
+    lv_obj_set_size(btn, 80, 80);
+    lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t* ico = lv_label_create(btn);
+    lv_obj_set_style_text_font(ico, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(ico, lv_color_hex(kColWhite), 0);
+    lv_label_set_text(ico, icon);
+    lv_obj_align(ico, LV_ALIGN_TOP_MID, 0, 15);
+
+    lv_obj_t* lbl = lv_label_create(btn);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(kColSilver), 0);
+    lv_label_set_text(lbl, text);
+    lv_obj_align(lbl, LV_ALIGN_BOTTOM_MID, 0, -15);
+    if (outTextLbl) *outTextLbl = lbl;
+    return btn;
+}
+
+inline void styleNavPill(lv_obj_t* btn, lv_obj_t* lbl, bool focused) {
+    if (focused) {
+        styleCardFocusCrimson(btn, LV_RADIUS_CIRCLE);
+        if (lbl) lv_obj_set_style_text_color(lbl, lv_color_hex(kColWhite), 0);
+    } else {
+        styleCardIdle(btn, LV_RADIUS_CIRCLE);
+        lv_obj_set_style_border_color(btn, lv_color_hex(0x3A404E), 0);
+        if (lbl) lv_obj_set_style_text_color(lbl, lv_color_hex(kColSilver), 0);
+    }
 }
 
 inline lv_obj_t* createScrollbarThumb(lv_obj_t* parent, lv_coord_t yOff) {

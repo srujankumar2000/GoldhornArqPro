@@ -11,7 +11,7 @@ namespace goldhorn {
 
 class BleMediaController {
 public:
-    static constexpr const char* kDeviceName      = "Goldhorn Arq Pro";
+    static constexpr const char* kDeviceName      = "Arq-Pro";
     static constexpr const char* kMetaServiceUuid = "A4C10001-7B2E-4D1A-9F3C-6E8B2D4A0001";
     static constexpr const char* kMetaCharUuid    = "A4C10002-7B2E-4D1A-9F3C-6E8B2D4A0001";
     static constexpr uint32_t kPairingTimeoutMs   = 60000;

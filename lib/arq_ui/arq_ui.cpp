@@ -18,7 +18,7 @@ namespace {
 // 390 x 32 x 2 = ~25 KB per buffer (fits cleanly in fast internal DMA SRAM for 60fps QSPI)
 constexpr uint16_t kBufLines = 32;
 
-Arduino_GFX* gFlushGfx = nullptr;
+AmoledQspiDisplay* gFlushGfx = nullptr;
 uint16_t* gCaptureBuf = nullptr;
 bool gBenchActive = false;
 uint32_t gBenchFlushUs = 0;
@@ -107,7 +107,7 @@ void animSetValueY(void* obj, int32_t v) { lv_obj_align(static_cast<lv_obj_t*>(o
 
 }  // namespace
 
-bool ArqUi::begin(Arduino_GFX* display) {
+bool ArqUi::begin(AmoledQspiDisplay* display) {
     if (!display) return false;
     display_ = display;
     gFlushGfx = display;
@@ -151,7 +151,7 @@ bool ArqUi::begin(Arduino_GFX* display) {
     return true;
 }
 
-void ArqUi::startBootAnimation()    { bootPlayer_.start(display_, 68, 0); }
+void ArqUi::startBootAnimation()    { bootPlayer_.start(display_, 50, 0); }
 bool ArqUi::isBootAnimating() const { return bootPlayer_.isActive(); }
 bool ArqUi::isBootIntroFinished() const { return !bootPlayer_.isActive() || bootPlayer_.introFinished(); }
 
@@ -252,6 +252,7 @@ void ArqUi::cancelSlideTransition(bool invalidateScreen) {
     }
     slideDx_ = 0;
     slideDy_ = 0;
+    slideCrossfade_ = false;
     if (invalidateScreen && scr_) {
         lv_obj_invalidate(scr_);
     }
@@ -280,11 +281,43 @@ void ArqUi::startSlideTransition(uint16_t* outBuf, lv_obj_t* incoming, lv_coord_
     slideInBuf_ = inBuf;
     slideDx_ = dx;
     slideDy_ = dy;
+    slideCrossfade_ = false;
     slideDurMs_ = durationMs;
     slideStartMs_ = millis();
     slideActive_ = true;
 
     // Immediately render first animated step so transition starts with zero delay
+    stepSlideTransition(slideStartMs_);
+}
+
+void ArqUi::startCrossfadeTransition(uint16_t* outBuf, lv_obj_t* incoming, uint16_t durationMs) {
+    if (!display_ || !outBuf || !incoming) {
+        if (outBuf) free(outBuf);
+        cancelAllLayerAnims(incoming, nullptr);
+        if (scr_) lv_obj_invalidate(scr_);
+        return;
+    }
+
+    constexpr size_t kTotalBytes = static_cast<size_t>(LCD_WIDTH) * static_cast<size_t>(LCD_HEIGHT) * sizeof(uint16_t);
+    auto* inBuf = static_cast<uint16_t*>(heap_caps_malloc(kTotalBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!inBuf) {
+        free(outBuf);
+        cancelAllLayerAnims(incoming, nullptr);
+        if (scr_) lv_obj_invalidate(scr_);
+        return;
+    }
+
+    captureLayerSnapshot(incoming, inBuf, true);
+
+    slideOutBuf_ = outBuf;
+    slideInBuf_ = inBuf;
+    slideDx_ = 0;
+    slideDy_ = 0;
+    slideCrossfade_ = true;
+    slideDurMs_ = durationMs;
+    slideStartMs_ = millis();
+    slideActive_ = true;
+
     stepSlideTransition(slideStartMs_);
 }
 
@@ -308,7 +341,32 @@ bool ArqUi::stepSlideTransition(uint32_t now) {
         return false;
     }
 
-    if (slideDy_ != 0) {
+    if (slideCrossfade_ && buf1_) {
+        // Silky 60fps RGB565 crossfade composited in 32-line internal DMA SRAM strips
+        const float s = t * t * (3.0f - 2.0f * t);
+        const uint32_t alpha = static_cast<uint32_t>(s * 256.0f + 0.5f);
+        const uint32_t invA = 256U - alpha;
+        uint16_t* strip = reinterpret_cast<uint16_t*>(buf1_);
+        for (int32_t y0 = 0; y0 < LCD_HEIGHT; y0 += kBufLines) {
+            const int32_t h = std::min<int32_t>(kBufLines, LCD_HEIGHT - y0);
+            const int32_t count = h * LCD_WIDTH;
+            const uint16_t* outPx = slideOutBuf_ + y0 * LCD_WIDTH;
+            const uint16_t* inPx = slideInBuf_ + y0 * LCD_WIDTH;
+            for (int32_t i = 0; i < count; ++i) {
+                const uint16_t p0 = outPx[i];
+                const uint16_t p1 = inPx[i];
+                if (p0 == p1) {
+                    strip[i] = p0;
+                } else {
+                    const uint32_t r = ((((p0 >> 11) & 0x1FU) * invA) + (((p1 >> 11) & 0x1FU) * alpha)) >> 8;
+                    const uint32_t g = ((((p0 >> 5) & 0x3FU) * invA) + (((p1 >> 5) & 0x3FU) * alpha)) >> 8;
+                    const uint32_t b = (((p0 & 0x1FU) * invA) + ((p1 & 0x1FU) * alpha)) >> 8;
+                    strip[i] = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+                }
+            }
+            display_->draw16bitRGBBitmap(0, y0, strip, LCD_WIDTH, h);
+        }
+    } else if (slideDy_ != 0) {
         // Zero-copy vertical slide: two direct QSPI bursts (top strip + bottom strip)
         const int32_t shift = std::max<int32_t>(0, std::min<int32_t>(LCD_HEIGHT, static_cast<int32_t>(lroundf(eased * LCD_HEIGHT)) & ~1));
         if (slideDy_ > 0) {
@@ -487,7 +545,7 @@ void ArqUi::sync(const ControllerState& ctrl, const NetStatusView& net) {
         case ScreenId::Settings:      updateSettings(ctrl, net); break;
         case ScreenId::WifiMenu:      updateWifiMenu(ctrl, net); break;
         case ScreenId::BluetoothMenu: updateBluetoothMenu(ctrl, net); break;
-        case ScreenId::About:         break;
+        case ScreenId::About:         updateAbout(ctrl, net); break;
         case ScreenId::WifiSetup:     updateWifiSetup(net); break;
     }
 
@@ -539,7 +597,18 @@ void ArqUi::loop(bool dspReady) {
     const uint32_t now = millis();
 
     if (bootPlayer_.isActive()) {
-        if (!bootPlayer_.update(now, dspReady)) {
+        if (bootPlayer_.isReadyToDismiss(dspReady)) {
+            uint16_t* bootSnap = bootPlayer_.takeFrameBuffer();
+            bootPlayer_.stop();
+            if (bootSnap && !reconnVisible_) {
+                lv_obj_t* activeL = layerForScreen(lastScreen_);
+                startCrossfadeTransition(bootSnap, activeL ? activeL : gaugeLayer_, 420);
+            } else {
+                if (bootSnap) free(bootSnap);
+                lv_obj_invalidate(scr_);
+                lv_timer_handler();
+            }
+        } else if (!bootPlayer_.update(now, dspReady)) {
             lv_obj_invalidate(scr_);
             lv_timer_handler();
         }

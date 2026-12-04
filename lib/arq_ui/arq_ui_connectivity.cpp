@@ -5,6 +5,10 @@
 #include <cstdio>
 #include <cstring>
 
+LV_IMG_DECLARE(arq_img_stripes);
+LV_IMG_DECLARE(arq_txt_wifi);
+LV_IMG_DECLARE(arq_txt_bluetooth);
+
 namespace goldhorn {
 
 using namespace ui;
@@ -14,64 +18,71 @@ void ArqUi::buildWifiMenuLayer() {
     styleTransparentLayer(wifiMenuLayer_);
     lv_obj_add_flag(wifiMenuLayer_, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t* hdr = lv_label_create(wifiMenuLayer_);
-    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_22, 0);
-    lv_obj_set_style_text_letter_space(hdr, 2, 0);
-    lv_obj_set_style_text_color(hdr, lv_color_hex(kColWhite), 0);
-    lv_label_set_text(hdr, LV_SYMBOL_WIFI "  WI-FI");
-    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 32);
+    lv_obj_t* stripes = createAlphaImg(wifiMenuLayer_, &arq_img_stripes, kColRaceRed);
+    lv_obj_align(stripes, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_t* hdrTxt = createAlphaImg(wifiMenuLayer_, &arq_txt_wifi, kColWhite);
+    lv_obj_align(hdrTxt, LV_ALIGN_TOP_MID, 0, 50);
 
-    wifiMenuStatusLabel_ = lv_label_create(wifiMenuLayer_);
-    lv_obj_set_style_text_font(wifiMenuStatusLabel_, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(wifiMenuStatusLabel_, lv_color_hex(kColMutedText), 0);
-    lv_obj_set_width(wifiMenuStatusLabel_, 260);
+    // Clean borderless hero status area (extra breathing room above title, no Wi-Fi icon)
+    wifiHeroCard_ = lv_obj_create(wifiMenuLayer_);
+    lv_obj_remove_style_all(wifiHeroCard_);
+    lv_obj_set_size(wifiHeroCard_, 286, 66);
+    lv_obj_set_style_bg_opa(wifiHeroCard_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(wifiHeroCard_, 0, 0);
+    lv_obj_clear_flag(wifiHeroCard_, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(wifiHeroCard_, LV_ALIGN_TOP_MID, 0, 84);
+
+    wifiHeroTitle_ = lv_label_create(wifiHeroCard_);
+    lv_obj_set_style_text_font(wifiHeroTitle_, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(wifiHeroTitle_, lv_color_hex(kColRaceRed), 0);
+    lv_obj_set_style_text_letter_space(wifiHeroTitle_, 1, 0);
+    lv_label_set_text(wifiHeroTitle_, "NOT CONNECTED");
+    lv_obj_align(wifiHeroTitle_, LV_ALIGN_TOP_MID, 0, 0);
+
+    wifiMenuStatusLabel_ = lv_label_create(wifiHeroCard_);
+    lv_obj_set_style_text_font(wifiMenuStatusLabel_, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(wifiMenuStatusLabel_, lv_color_hex(kColSilver), 0);
+    lv_obj_set_width(wifiMenuStatusLabel_, 264);
     lv_label_set_long_mode(wifiMenuStatusLabel_, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(wifiMenuStatusLabel_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(wifiMenuStatusLabel_, "Searching...");
-    lv_obj_align(wifiMenuStatusLabel_, LV_ALIGN_TOP_MID, 0, 68);
+    lv_label_set_text(wifiMenuStatusLabel_, "No Wi-Fi Saved");
+    lv_obj_align(wifiMenuStatusLabel_, LV_ALIGN_TOP_MID, 0, 28);
 
-    lv_obj_t* list = lv_obj_create(wifiMenuLayer_);
-    lv_obj_remove_style_all(list);
-    lv_obj_set_size(list, 294, 240);
-    lv_obj_align(list, LV_ALIGN_CENTER, 0, 26);
-    lv_obj_set_layout(list, LV_LAYOUT_FLEX);
-    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(list, 8, 0);
-    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+    // 3 amber progress dots inside hero card when Connecting
+    for (int d = 0; d < 3; ++d) {
+        lv_obj_t* dot = lv_obj_create(wifiHeroCard_);
+        lv_obj_remove_style_all(dot);
+        lv_obj_set_size(dot, 8, 8);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, lv_color_hex(d < 2 ? 0xFFA726 : 0x5C3D10), 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_align(dot, LV_ALIGN_BOTTOM_MID, (d - 1) * 16, 0);
+        lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+        wifiConnDots_[d] = dot;
+    }
 
-    static const char* kWifiIcons[kWifiMenuRows] = {
-        LV_SYMBOL_WIFI, LV_SYMBOL_REFRESH, LV_SYMBOL_TRASH, LV_SYMBOL_LEFT, LV_SYMBOL_HOME,
-    };
-    static const char* kWifiTitles[kWifiMenuRows] = {
-        "Setup (QR)", "Reconnect", "Reset Wi-Fi", "Back", "Home",
-    };
-
-    for (int i = 0; i < kWifiMenuRows; ++i) {
-        const bool isBack = (static_cast<WifiMenuItem>(i) == WifiMenuItem::Back);
-        lv_obj_t* row = lv_obj_create(list);
+    // Action pills matching Settings pill shape & font (280x50, radius 25, montserrat_22)
+    for (int i = 0; i < kWifiActionBtns; ++i) {
+        lv_obj_t* row = lv_obj_create(wifiMenuLayer_);
         lv_obj_remove_style_all(row);
-        lv_obj_set_size(row, 292, 52);
-        styleCardIdle(row, 16);
-        lv_obj_set_style_pad_hor(row, 14, 0);
-        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(row, 280, 50);
+        styleCardIdle(row, 25);
+        lv_obj_set_style_pad_hor(row, 16, 0);
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
         lv_obj_t* iconLbl = lv_label_create(row);
-        lv_obj_set_style_text_font(iconLbl, &lv_font_montserrat_20, 0);
-        lv_obj_set_style_text_color(iconLbl, lv_color_hex(isBack ? kColRaceRed : kColWhite), 0);
-        lv_label_set_text(iconLbl, kWifiIcons[i]);
+        lv_obj_set_style_text_font(iconLbl, &lv_font_montserrat_22, 0);
+        lv_obj_set_style_text_color(iconLbl, lv_color_hex(kColWhite), 0);
         lv_obj_align(iconLbl, LV_ALIGN_LEFT_MID, 2, 0);
 
         lv_obj_t* keyLbl = lv_label_create(row);
         lv_obj_set_style_text_font(keyLbl, &lv_font_montserrat_22, 0);
-        lv_obj_set_style_text_color(keyLbl, lv_color_hex(isBack ? kColRaceRed : kColWhite), 0);
-        lv_label_set_text(keyLbl, kWifiTitles[i]);
-        lv_obj_align(keyLbl, LV_ALIGN_LEFT_MID, 32, 0);
+        lv_obj_set_style_text_color(keyLbl, lv_color_hex(kColWhite), 0);
+        lv_obj_align(keyLbl, LV_ALIGN_LEFT_MID, 34, 0);
 
         lv_obj_t* valLbl = lv_label_create(row);
-        lv_obj_set_style_text_font(valLbl, &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_font(valLbl, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(valLbl, lv_color_hex(kColSilver), 0);
-        lv_obj_set_style_text_align(valLbl, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_label_set_text(valLbl, "");
         lv_obj_align(valLbl, LV_ALIGN_RIGHT_MID, 0, 0);
 
         wifiMenuRows_[i] = row;
@@ -79,15 +90,86 @@ void ArqUi::buildWifiMenuLayer() {
         wifiMenuKeyLabels_[i] = keyLbl;
         wifiMenuValLabels_[i] = valLbl;
     }
+
+    // Circular side-by-side Back & Home buttons matching circular AMOLED bezel
+    lv_obj_t* wifiNavRow = lv_obj_create(wifiMenuLayer_);
+    lv_obj_remove_style_all(wifiNavRow);
+    lv_obj_set_size(wifiNavRow, 200, 84);
+    lv_obj_set_layout(wifiNavRow, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(wifiNavRow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(wifiNavRow, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(wifiNavRow, 20, 0);
+    lv_obj_clear_flag(wifiNavRow, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(wifiNavRow, LV_ALIGN_TOP_MID, 0, 278);
+
+    wifiBackBtn_ = createCircleNavBtn(wifiNavRow, LV_SYMBOL_LEFT, "Back", &wifiBackLabel_);
+    wifiHomeBtn_ = createCircleNavBtn(wifiNavRow, LV_SYMBOL_HOME, "Home", &wifiHomeLabel_);
+
+    // Full-screen confirmation modal for Forget Network
+    wifiForgetPopup_ = lv_obj_create(wifiMenuLayer_);
+    lv_obj_remove_style_all(wifiForgetPopup_);
+    lv_obj_set_size(wifiForgetPopup_, LCD_WIDTH, LCD_HEIGHT);
+    lv_obj_center(wifiForgetPopup_);
+    lv_obj_set_style_bg_color(wifiForgetPopup_, lv_color_hex(kColBlack), 0);
+    lv_obj_set_style_bg_opa(wifiForgetPopup_, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(wifiForgetPopup_, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(wifiForgetPopup_, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t* wIcon = lv_label_create(wifiForgetPopup_);
+    lv_obj_set_style_text_font(wIcon, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(wIcon, lv_color_hex(kColRaceRed), 0);
+    lv_label_set_text(wIcon, LV_SYMBOL_WARNING);
+    lv_obj_align(wIcon, LV_ALIGN_TOP_MID, 0, 50);
+
+    lv_obj_t* wTitle = lv_label_create(wifiForgetPopup_);
+    lv_obj_set_style_text_font(wTitle, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(wTitle, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_text_letter_space(wTitle, 1, 0);
+    lv_label_set_text(wTitle, "FORGET NETWORK?");
+    lv_obj_align(wTitle, LV_ALIGN_TOP_MID, 0, 90);
+
+    lv_obj_t* wBody = lv_label_create(wifiForgetPopup_);
+    lv_obj_set_style_text_font(wBody, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(wBody, lv_color_hex(kColSilver), 0);
+    lv_obj_set_style_text_align(wBody, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(wBody, 4, 0);
+    lv_label_set_text(wBody, "Saved Wi-Fi will be cleared.\nUse QR setup to connect again.");
+    lv_obj_align(wBody, LV_ALIGN_TOP_MID, 0, 128);
+
+    static const char* kForgetBtnText[2] = {"Cancel", LV_SYMBOL_TRASH "  Forget"};
+    for (int i = 0; i < 2; ++i) {
+        lv_obj_t* btn = lv_obj_create(wifiForgetPopup_);
+        lv_obj_remove_style_all(btn);
+        lv_obj_set_size(btn, 250, 54);
+        styleCardIdle(btn, 20);
+        lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 198 + i * 66);
+
+        lv_obj_t* lbl = lv_label_create(btn);
+        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_22, 0);
+        lv_obj_set_style_text_color(lbl, lv_color_hex(i == 1 ? kColRaceRed : kColWhite), 0);
+        lv_label_set_text(lbl, kForgetBtnText[i]);
+        lv_obj_center(lbl);
+
+        wifiForgetBtns_[i] = btn;
+        wifiForgetBtnLabels_[i] = lbl;
+    }
 }
 
 void ArqUi::updateWifiMenu(const ControllerState& ctrl, const NetStatusView& net) {
-    const int focused = static_cast<int>(ctrl.focusedWifiMenuItem());
+    const int focused = ctrl.focusedWifiRowIndex();
+    const auto st = ctrl.wifiUiState();
+    const bool hasSaved = ctrl.wifiHasSaved();
+    const bool forgetOpen = ctrl.isWifiForgetPopupOpen();
+    const int forgetIdx = ctrl.wifiForgetPopupIndex();
     const char* ssid = (net.ssid && net.ssid[0] != '\0') ? net.ssid : "";
 
     Fnv1a hash;
     hash.mix(static_cast<uint32_t>(focused));
-    hash.mix(static_cast<uint32_t>(net.linkState));
+    hash.mix(static_cast<uint32_t>(st));
+    hash.mix(hasSaved ? 1u : 0u);
+    hash.mix(forgetOpen ? 1u : 0u);
+    hash.mix(static_cast<uint32_t>(forgetIdx));
     hash.mixStr(ssid);
     const uint32_t h = hash.finish();
     if (h == lastWifiMenuHash_) {
@@ -95,44 +177,88 @@ void ArqUi::updateWifiMenu(const ControllerState& ctrl, const NetStatusView& net
     }
     lastWifiMenuHash_ = h;
 
-    char statusBuf[72];
-    uint32_t statusCol = kColMutedText;
-    if (net.linkState == NetLinkState::Connected) {
-        snprintf(statusBuf, sizeof(statusBuf), "Connected - %s", ssid);
-        statusCol = kColEmerald;
-    } else if (net.linkState == NetLinkState::ConnectingDsp) {
-        snprintf(statusBuf, sizeof(statusBuf), "Connecting DSP - %s", ssid);
-        statusCol = kColSilver;
-    } else if (net.linkState == NetLinkState::ConnectingWifi) {
-        snprintf(statusBuf, sizeof(statusBuf), "Searching - %s", ssid);
-        statusCol = kColMutedText;
+    constexpr uint32_t kColAmber = 0xFFA726;
+
+    // 1. Update borderless hero status per state (Green Connected / Amber Connecting / Red Not Connected)
+    if (st == WifiUiState::Connected) {
+        lv_label_set_text(wifiHeroTitle_, "CONNECTED");
+        lv_obj_set_style_text_color(wifiHeroTitle_, lv_color_hex(kColEmerald), 0);
+        lv_label_set_text(wifiMenuStatusLabel_, ssid[0] ? ssid : "Goldhorn DSP");
+        lv_obj_set_style_text_color(wifiMenuStatusLabel_, lv_color_hex(kColWhite), 0);
+        for (int d = 0; d < 3; ++d) lv_obj_add_flag(wifiConnDots_[d], LV_OBJ_FLAG_HIDDEN);
+    } else if (st == WifiUiState::Connecting) {
+        lv_label_set_text(wifiHeroTitle_, "CONNECTING...");
+        lv_obj_set_style_text_color(wifiHeroTitle_, lv_color_hex(kColAmber), 0);
+        lv_label_set_text(wifiMenuStatusLabel_, ssid[0] ? ssid : "Searching...");
+        lv_obj_set_style_text_color(wifiMenuStatusLabel_, lv_color_hex(kColWhite), 0);
+        for (int d = 0; d < 3; ++d) lv_obj_clear_flag(wifiConnDots_[d], LV_OBJ_FLAG_HIDDEN);
     } else {
-        snprintf(statusBuf, sizeof(statusBuf), "No Wi-Fi Saved");
-        statusCol = kColRaceRed;
+        lv_label_set_text(wifiHeroTitle_, "NOT CONNECTED");
+        lv_obj_set_style_text_color(wifiHeroTitle_, lv_color_hex(kColRaceRed), 0);
+        lv_label_set_text(wifiMenuStatusLabel_, ssid[0] ? ssid : "No Wi-Fi Saved");
+        lv_obj_set_style_text_color(wifiMenuStatusLabel_, lv_color_hex(ssid[0] ? kColWhite : kColMutedText), 0);
+        for (int d = 0; d < 3; ++d) lv_obj_add_flag(wifiConnDots_[d], LV_OBJ_FLAG_HIDDEN);
     }
-    lv_obj_set_style_text_color(wifiMenuStatusLabel_, lv_color_hex(statusCol), 0);
-    lv_label_set_text(wifiMenuStatusLabel_, statusBuf);
 
-    lv_label_set_text(wifiMenuValLabels_[static_cast<int>(WifiMenuItem::SetupQr)], "QR " LV_SYMBOL_RIGHT);
-    lv_label_set_text(wifiMenuValLabels_[static_cast<int>(WifiMenuItem::Reconnect)], "Retry");
-    lv_label_set_text(wifiMenuValLabels_[static_cast<int>(WifiMenuItem::ResetWifi)], "Clear");
-    lv_label_set_text(wifiMenuValLabels_[static_cast<int>(WifiMenuItem::Back)], "");
-    lv_label_set_text(wifiMenuValLabels_[static_cast<int>(WifiMenuItem::Home)], "");
+    // 2. Configure Settings-matched action pills (284x58, radius 26) + side-by-side Back/Home footer
+    auto setupAction = [this, focused](int idx, lv_coord_t yTop,
+                                       const char* icon, const char* text, const char* arrow,
+                                       bool primaryRedIdle) {
+        lv_obj_t* row = wifiMenuRows_[idx];
+        lv_obj_clear_flag(row, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(row, LV_ALIGN_TOP_MID, 0, yTop);
 
-    for (int i = 0; i < kWifiMenuRows; ++i) {
-        const bool isFocused = (i == focused);
-        const bool isBack = (static_cast<WifiMenuItem>(i) == WifiMenuItem::Back);
-        if (isFocused) {
-            styleCardFocusRed(wifiMenuRows_[i], 16);
-            lv_obj_set_style_text_color(wifiMenuIconLabels_[i], lv_color_hex(kColWhite), 0);
-            lv_obj_set_style_text_color(wifiMenuKeyLabels_[i], lv_color_hex(kColWhite), 0);
-            lv_obj_set_style_text_color(wifiMenuValLabels_[i], lv_color_hex(kColWhite), 0);
-            lv_obj_scroll_to_view(wifiMenuRows_[i], LV_ANIM_ON);
+        const bool sel = (idx == focused);
+        if (sel) styleCardFocusCrimson(row, 26);
+        else if (primaryRedIdle) styleCardFocusCrimson(row, 26);
+        else styleCardIdle(row, 26);
+        if (sel) styleCardFocusRed(row, 26);
+
+        lv_label_set_text(wifiMenuIconLabels_[idx], icon);
+        lv_label_set_text(wifiMenuKeyLabels_[idx], text);
+        lv_label_set_text(wifiMenuValLabels_[idx], arrow);
+        if (arrow[0] != '\0') lv_obj_clear_flag(wifiMenuValLabels_[idx], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(wifiMenuValLabels_[idx], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_color(wifiMenuValLabels_[idx],
+            lv_color_hex(sel ? kColWhite : kColSilver), 0);
+    };
+
+    int backIdx = 1;
+    if (st == WifiUiState::Connected) {
+        setupAction(0, 152, LV_SYMBOL_POWER, "Disconnect", LV_SYMBOL_RIGHT, false);
+        setupAction(1, 208, LV_SYMBOL_TRASH, "Forget Network", LV_SYMBOL_RIGHT, false);
+        backIdx = 2;
+    } else if (st == WifiUiState::Connecting) {
+        setupAction(0, 178, LV_SYMBOL_CLOSE, "Cancel Connect", "", false);
+        lv_obj_add_flag(wifiMenuRows_[1], LV_OBJ_FLAG_HIDDEN);
+        backIdx = 1;
+    } else if (hasSaved) {
+        setupAction(0, 152, LV_SYMBOL_REFRESH, "Reconnect", LV_SYMBOL_RIGHT, true);
+        setupAction(1, 208, LV_SYMBOL_WIFI, "Setup Wi-Fi", LV_SYMBOL_RIGHT, false);
+        backIdx = 2;
+    } else {
+        setupAction(0, 178, LV_SYMBOL_WIFI, "Setup Wi-Fi", LV_SYMBOL_RIGHT, true);
+        lv_obj_add_flag(wifiMenuRows_[1], LV_OBJ_FLAG_HIDDEN);
+        backIdx = 1;
+    }
+
+    styleNavPill(wifiBackBtn_, wifiBackLabel_, focused == backIdx);
+    styleNavPill(wifiHomeBtn_, wifiHomeLabel_, focused == backIdx + 1);
+
+    // 3. Forget Network confirmation modal
+    if (wifiForgetPopup_) {
+        if (forgetOpen) {
+            for (int i = 0; i < 2; ++i) {
+                const bool sel = (i == forgetIdx);
+                if (sel) styleCardFocusRed(wifiForgetBtns_[i], 20);
+                else styleCardIdle(wifiForgetBtns_[i], 20);
+                lv_obj_set_style_text_color(wifiForgetBtnLabels_[i],
+                    lv_color_hex(sel ? kColWhite : (i == 1 ? kColRaceRed : kColSilver)), 0);
+            }
+            lv_obj_clear_flag(wifiForgetPopup_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(wifiForgetPopup_);
         } else {
-            styleCardIdle(wifiMenuRows_[i], 16);
-            lv_obj_set_style_text_color(wifiMenuIconLabels_[i], lv_color_hex(isBack ? kColRaceRed : kColWhite), 0);
-            lv_obj_set_style_text_color(wifiMenuKeyLabels_[i], lv_color_hex(isBack ? kColRaceRed : kColSilver), 0);
-            lv_obj_set_style_text_color(wifiMenuValLabels_[i], lv_color_hex(kColMutedText), 0);
+            lv_obj_add_flag(wifiForgetPopup_, LV_OBJ_FLAG_HIDDEN);
         }
     }
 }
@@ -142,35 +268,22 @@ void ArqUi::buildBluetoothMenuLayer() {
     styleTransparentLayer(btMenuLayer_);
     lv_obj_add_flag(btMenuLayer_, LV_OBJ_FLAG_HIDDEN);
 
-    // Top motorsport red /// accent bars
-    for (int b = 0; b < 3; ++b) {
-        lv_obj_t* bar = lv_obj_create(btMenuLayer_);
-        lv_obj_remove_style_all(bar);
-        lv_obj_set_size(bar, 14, 5);
-        lv_obj_set_style_radius(bar, 1, 0);
-        lv_obj_set_style_bg_color(bar, lv_color_hex(kColRaceRed), 0);
-        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-        lv_obj_align(bar, LV_ALIGN_TOP_MID, (b - 1) * 18, 22);
-    }
-
-    lv_obj_t* hdr = lv_label_create(btMenuLayer_);
-    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_22, 0);
-    lv_obj_set_style_text_letter_space(hdr, 2, 0);
-    lv_obj_set_style_text_color(hdr, lv_color_hex(kColWhite), 0);
-    lv_label_set_text(hdr, "BLUETOOTH");
-    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 36);
+    lv_obj_t* stripes = createAlphaImg(btMenuLayer_, &arq_img_stripes, kColRaceRed);
+    lv_obj_align(stripes, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_t* hdrTxt = createAlphaImg(btMenuLayer_, &arq_txt_bluetooth, kColWhite);
+    lv_obj_align(hdrTxt, LV_ALIGN_TOP_MID, 0, 50);
 
     btUpChev_ = lv_label_create(btMenuLayer_);
     lv_obj_set_style_text_font(btUpChev_, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(btUpChev_, lv_color_hex(kColWhite), 0);
     lv_label_set_text(btUpChev_, LV_SYMBOL_UP);
-    lv_obj_align(btUpChev_, LV_ALIGN_TOP_MID, 0, 68);
+    lv_obj_align(btUpChev_, LV_ALIGN_TOP_MID, 0, 74);
     lv_obj_add_flag(btUpChev_, LV_OBJ_FLAG_HIDDEN);
 
     btList_ = lv_obj_create(btMenuLayer_);
     lv_obj_remove_style_all(btList_);
-    lv_obj_set_size(btList_, 294, 244);
-    lv_obj_align(btList_, LV_ALIGN_CENTER, -6, 14);
+    lv_obj_set_size(btList_, 294, 236);
+    lv_obj_align(btList_, LV_ALIGN_CENTER, -6, 12);
     lv_obj_set_layout(btList_, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(btList_, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(btList_, 9, 0);
@@ -324,33 +437,22 @@ void ArqUi::buildBluetoothMenuLayer() {
         btPeerMoreBtns_[i] = moreBtn;
     }
 
-    // 4. Back Row
-    btBackRow_ = lv_obj_create(btList_);
-    lv_obj_remove_style_all(btBackRow_);
-    lv_obj_set_size(btBackRow_, 290, 50);
-    styleCardIdle(btBackRow_, 16);
-    lv_obj_set_style_pad_hor(btBackRow_, 14, 0);
-    lv_obj_clear_flag(btBackRow_, LV_OBJ_FLAG_SCROLLABLE);
+    // 4. Circular side-by-side Back & Home buttons with generous space above
+    btNavRow_ = lv_obj_create(btList_);
+    lv_obj_remove_style_all(btNavRow_);
+    lv_obj_set_size(btNavRow_, 290, 102);
+    lv_obj_set_style_pad_top(btNavRow_, 18, 0);
+    lv_obj_set_layout(btNavRow_, LV_LAYOUT_FLEX);
+    lv_obj_set_flex_flow(btNavRow_, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(btNavRow_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(btNavRow_, 20, 0);
+    lv_obj_clear_flag(btNavRow_, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
-    btBackLabel_ = lv_label_create(btBackRow_);
-    lv_obj_set_style_text_font(btBackLabel_, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(btBackLabel_, lv_color_hex(kColRaceRed), 0);
-    lv_label_set_text(btBackLabel_, LV_SYMBOL_LEFT "  Back");
-    lv_obj_align(btBackLabel_, LV_ALIGN_LEFT_MID, 2, 0);
+    btBackRow_ = createCircleNavBtn(btNavRow_, LV_SYMBOL_LEFT, "Back", &btBackLabel_);
+    btHomeRow_ = createCircleNavBtn(btNavRow_, LV_SYMBOL_HOME, "Home", &btHomeLabel_);
 
-    // 4b. Home Row
-    btHomeRow_ = lv_obj_create(btList_);
-    lv_obj_remove_style_all(btHomeRow_);
-    lv_obj_set_size(btHomeRow_, 290, 50);
-    styleCardIdle(btHomeRow_, 16);
-    lv_obj_set_style_pad_hor(btHomeRow_, 14, 0);
-    lv_obj_clear_flag(btHomeRow_, LV_OBJ_FLAG_SCROLLABLE);
-
-    btHomeLabel_ = lv_label_create(btHomeRow_);
-    lv_obj_set_style_text_font(btHomeLabel_, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(btHomeLabel_, lv_color_hex(kColSilver), 0);
-    lv_label_set_text(btHomeLabel_, LV_SYMBOL_HOME "  Home");
-    lv_obj_align(btHomeLabel_, LV_ALIGN_LEFT_MID, 2, 0);
+    styleNavPill(btBackRow_, btBackLabel_, false);
+    styleNavPill(btHomeRow_, btHomeLabel_, false);
 
     btDownChev_ = lv_label_create(btMenuLayer_);
     lv_obj_set_style_text_font(btDownChev_, &lv_font_montserrat_16, 0);
@@ -500,31 +602,21 @@ void ArqUi::updateBluetoothMenu(const ControllerState& ctrl, const NetStatusView
         }
     }
 
-    // 4. Back & Home Rows
+    // 4. Side-by-side Back & Home Pills
     const int backRowIdx = 2 + visiblePeers;
     const int homeRowIdx = backRowIdx + 1;
-    if (focused == backRowIdx) {
-        focusedObj = btBackRow_;
-        styleCardFocusRed(btBackRow_, 16);
-        lv_obj_set_style_text_color(btBackLabel_, lv_color_hex(kColWhite), 0);
-    } else {
-        styleCardIdle(btBackRow_, 16);
-        lv_obj_set_style_text_color(btBackLabel_, lv_color_hex(kColRaceRed), 0);
+    styleNavPill(btBackRow_, btBackLabel_, focused == backRowIdx);
+    styleNavPill(btHomeRow_, btHomeLabel_, focused == homeRowIdx);
+    if (focused == backRowIdx || focused == homeRowIdx) {
+        focusedObj = btNavRow_;
     }
 
-    if (focused == homeRowIdx) {
-        focusedObj = btHomeRow_;
-        styleCardFocusRed(btHomeRow_, 16);
-        lv_obj_set_style_text_color(btHomeLabel_, lv_color_hex(kColWhite), 0);
-    } else {
-        styleCardIdle(btHomeRow_, 16);
-        lv_obj_set_style_text_color(btHomeLabel_, lv_color_hex(kColSilver), 0);
-    }
-
-    updateScrollBar(btScrollThumb_, btUpChev_, btDownChev_, focused, homeRowIdx + 1);
-    if (focused != lastFocusedBtRow_ && focusedObj) {
-        lastFocusedBtRow_ = focused;
-        lv_obj_scroll_to_view(focusedObj, LV_ANIM_ON);
+    const int visualRow = (focused >= backRowIdx) ? backRowIdx : focused;
+    updateScrollBar(btScrollThumb_, btUpChev_, btDownChev_, visualRow, backRowIdx + 1);
+    if (visualRow != lastFocusedBtRow_ && focusedObj) {
+        const lv_anim_enable_t anim = (lastFocusedBtRow_ < 0) ? LV_ANIM_OFF : LV_ANIM_ON;
+        lastFocusedBtRow_ = visualRow;
+        lv_obj_scroll_to_view(focusedObj, anim);
     }
 
     // 5. Floating Device Action Popup
@@ -568,7 +660,7 @@ void ArqUi::buildWifiSetupLayer() {
     wifiSetupStatusLabel_ = lv_label_create(wifiSetupLayer_);
     lv_obj_set_style_text_font(wifiSetupStatusLabel_, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(wifiSetupStatusLabel_, lv_color_hex(kColWhite), 0);
-    lv_label_set_text(wifiSetupStatusLabel_, LV_SYMBOL_WIFI "  Goldhorn-Arq-Setup");
+    lv_label_set_text(wifiSetupStatusLabel_, LV_SYMBOL_WIFI "  Arq-Pro-Setup");
     lv_obj_align(wifiSetupStatusLabel_, LV_ALIGN_BOTTOM_MID, 0, -68);
 
     lv_obj_t* cancelLbl = lv_label_create(wifiSetupLayer_);
@@ -581,7 +673,7 @@ void ArqUi::buildWifiSetupLayer() {
 void ArqUi::updateWifiSetup(const NetStatusView& net) {
     const char* payload = (net.qrPayload && net.qrPayload[0] != '\0')
                               ? net.qrPayload
-                              : "WIFI:T:nopass;S:Goldhorn-Arq-Setup;;";
+                              : "WIFI:T:nopass;S:Arq-Pro-Setup;;";
     if (lastQrPayload_ != payload) {
         lastQrPayload_ = payload;
         lv_qrcode_update(qrWidget_, payload, strlen(payload));
@@ -594,7 +686,7 @@ void ArqUi::updateWifiSetup(const NetStatusView& net) {
             lv_label_set_text(wifiSetupStatusLabel_, LV_SYMBOL_OK "  Phone Joined");
         } else {
             lv_obj_set_style_text_color(wifiSetupStatusLabel_, lv_color_hex(kColWhite), 0);
-            lv_label_set_text(wifiSetupStatusLabel_, LV_SYMBOL_WIFI "  Goldhorn-Arq-Setup");
+            lv_label_set_text(wifiSetupStatusLabel_, LV_SYMBOL_WIFI "  Arq-Pro-Setup");
         }
     }
 }

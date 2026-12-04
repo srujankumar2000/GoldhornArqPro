@@ -262,11 +262,18 @@ void test_settings_cycling_and_auto_dim_options() {
     ctrl.onShortPress(62120);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(PresetAction::Stay), static_cast<int>(ctrl.settings().afterPreset));
 
-    // About (index 9): enter About -> short press returns cleanly to Settings focused on About
+    // About (index 9): default focus on Back (0); +1 focuses More (1) -> opens Device Info -> press closes; Back returns to Settings
     ctrl.onRotaryDelta(+1, 62125);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::About), static_cast<int>(ctrl.focusedSettingsItem()));
     ctrl.onShortPress(62127);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::About), static_cast<int>(ctrl.screen()));
+    TEST_ASSERT_EQUAL_INT(0, ctrl.focusedAboutIndex());
+    ctrl.onRotaryDelta(+1, 62127);  // Focus More (1)
+    ctrl.onShortPress(62128);
+    TEST_ASSERT_TRUE(ctrl.isAboutDetailsOpen());
+    ctrl.onShortPress(62128);  // Close Device Info
+    TEST_ASSERT_FALSE(ctrl.isAboutDetailsOpen());
+    ctrl.onRotaryDelta(-1, 62128);  // Focus Back (0)
     ctrl.onShortPress(62129);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
     TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::About), static_cast<int>(ctrl.focusedSettingsItem()));
@@ -418,6 +425,34 @@ void test_wifi_setup_screen_entry_and_exit() {
     auto exitAct = ctrl.onShortPress(66000);
     TEST_ASSERT_TRUE(exitAct.exitWifiSetup);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::WifiMenu), static_cast<int>(ctrl.screen()));
+
+    // Connecting state -> row 0 = Cancel Connect, 1 = Back, 2 = Home
+    ctrl.setWifiUiState(WifiUiState::Connecting);
+    TEST_ASSERT_EQUAL_INT(3, ctrl.wifiMenuRowCount());
+    auto cancelAct = ctrl.onShortPress(66100);
+    TEST_ASSERT_TRUE(cancelAct.disconnectWifi);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(WifiUiState::NotConnected), static_cast<int>(ctrl.wifiUiState()));
+
+    // Connected state -> row 0 = Disconnect, 1 = Forget Network (popup), 2 = Back, 3 = Home
+    ctrl.setWifiUiState(WifiUiState::Connected, true);
+    TEST_ASSERT_EQUAL_INT(4, ctrl.wifiMenuRowCount());
+    ctrl.onRotaryDelta(+1, 66200);
+    auto openForget = ctrl.onShortPress(66250);
+    TEST_ASSERT_FALSE(openForget.resetWifi);
+    TEST_ASSERT_TRUE(ctrl.isWifiForgetPopupOpen());
+    TEST_ASSERT_EQUAL_INT(0, ctrl.wifiForgetPopupIndex());  // Safe default: Cancel
+    ctrl.onShortPress(66260);  // Cancel
+    TEST_ASSERT_FALSE(ctrl.isWifiForgetPopupOpen());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(WifiUiState::Connected), static_cast<int>(ctrl.wifiUiState()));
+    ctrl.onShortPress(66270);  // Re-open popup
+    ctrl.onRotaryDelta(+1, 66280);  // Select Forget (1)
+    auto forgetAct = ctrl.onShortPress(66290);
+    TEST_ASSERT_TRUE(forgetAct.resetWifi);
+    TEST_ASSERT_FALSE(ctrl.isWifiForgetPopupOpen());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(WifiUiState::NotConnected), static_cast<int>(ctrl.wifiUiState()));
+    ctrl.onRotaryDelta(+1, 66300);  // Back (index 1 in NotConnected without saved)
+    ctrl.onShortPress(66350);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
 }
 
 void test_dsp_only_update_preserves_master_volume() {
@@ -726,17 +761,22 @@ void test_player_screen_controls_auto_return_and_resets() {
     ctrl.onLongPress(15900);  // Back to Settings for Wi-Fi check
     ctrl.onRotaryDelta(+static_cast<int>(SettingsItem::BluetoothMenu), 15910);
 
-    // 5. Dedicated Wi-Fi sub-page: Reconnect & Reset Wi-Fi
+    // 5. Dedicated 3-state Wi-Fi sub-page: Connected -> Disconnect -> NotConnected (with saved Wi-Fi -> Reconnect & Setup Wi-Fi)
+    ctrl.setWifiUiState(WifiUiState::Connected, true);
     ctrl.onRotaryDelta(-1, 16200);  // Focus WifiMenu
     ctrl.onShortPress(16300);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::WifiMenu), static_cast<int>(ctrl.screen()));
-    ctrl.onRotaryDelta(+1, 16400);  // Reconnect
-    auto aWifiRec = ctrl.onShortPress(16500);
+    auto aWifiDisc = ctrl.onShortPress(16400);  // Row 0: Disconnect
+    TEST_ASSERT_TRUE(aWifiDisc.disconnectWifi);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(WifiUiState::NotConnected), static_cast<int>(ctrl.wifiUiState()));
+    TEST_ASSERT_EQUAL_INT(4, ctrl.wifiMenuRowCount());  // Reconnect, Setup Wi-Fi, Back, Home
+    auto aWifiRec = ctrl.onShortPress(16450);  // Row 0: Reconnect
     TEST_ASSERT_TRUE(aWifiRec.reconnectWifi);
-    ctrl.onRotaryDelta(+1, 16600);  // Reset Wi-Fi
-    auto aWifiReset = ctrl.onShortPress(16700);
-    TEST_ASSERT_TRUE(aWifiReset.resetWifi);
-    TEST_ASSERT_TRUE(aWifiReset.enterWifiSetup);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(WifiUiState::Connecting), static_cast<int>(ctrl.wifiUiState()));
+    ctrl.onShortPress(16480);  // Cancel Connect -> back to NotConnected (saved)
+    ctrl.onRotaryDelta(+1, 16490);  // Row 1: Setup Wi-Fi
+    auto aWifiSetup = ctrl.onShortPress(16500);
+    TEST_ASSERT_TRUE(aWifiSetup.enterWifiSetup);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::WifiSetup), static_cast<int>(ctrl.screen()));
 }
 

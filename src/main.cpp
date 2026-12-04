@@ -81,7 +81,7 @@ void startGoldhornWifi() {
                GOLDHORN_DSP_PORT);
 }
 
-#if BENCH_BYPASS_WIFI_GATE
+#if TEST_MODE
 bool gBenchSwitchActive = false;
 int gBenchSwitchSlot = 0;
 uint32_t gBenchSwitchDoneMs = 0;
@@ -116,12 +116,19 @@ void dispatchActions(const goldhorn::PendingActions& act) {
         startGoldhornWifi();
         gUiDirty = true;
     }
+    if (act.disconnectWifi) {
+        goldhorn::NetLog::logLine("WIFI", "User disconnected / cancelled Wi-Fi");
+        gNet.stop();
+        gUiDirty = true;
+    }
     if (act.resetWifi) {
-        goldhorn::NetLog::logLine("WIFI", "User requested Reset Wi-Fi -> clearing saved credentials");
+        goldhorn::NetLog::logLine("WIFI", "User requested Forget Network -> clearing saved credentials");
+        gNet.stop();
         gStore.clearWifi();
         gWifiCreds.ssid.clear();
         gWifiCreds.password.clear();
         gWifiCreds.hostIp = GOLDHORN_HOST_IP;
+        gUiDirty = true;
     }
     if (act.btSetEnabled) {
         gBle.setEnabled(act.btEnabledValue);
@@ -176,7 +183,7 @@ void dispatchActions(const goldhorn::PendingActions& act) {
     if (act.sendPreset) {
         const bool ok = gNet.sendSelectPreset(act.presetToSend);
         goldhorn::NetLog::logf("CMD", "TX G setDSPmode=%d: (%s)", act.presetToSend, ok ? "ok" : "offline");
-#if BENCH_BYPASS_WIFI_GATE
+#if TEST_MODE
         if (!ok) {
             // Simulate realistic ~1.2s DSP switch confirmation in bench mode
             gBenchSwitchActive = true;
@@ -236,11 +243,24 @@ void updateSmoothBrightness(uint32_t nowMs) {
 }
 
 goldhorn::NetStatusView buildNetView() {
+    static char sDeviceIp[24] = "Not Connected";
+    static char sDeviceMac[24] = "";
+    if (WiFi.status() == WL_CONNECTED) {
+        snprintf(sDeviceIp, sizeof(sDeviceIp), "%s", WiFi.localIP().toString().c_str());
+    } else {
+        snprintf(sDeviceIp, sizeof(sDeviceIp), "Not Connected");
+    }
+    if (sDeviceMac[0] == '\0') {
+        snprintf(sDeviceMac, sizeof(sDeviceMac), "%s", WiFi.macAddress().c_str());
+    }
+
     goldhorn::NetStatusView view{};
     view.linkState = gNet.linkState();
     view.rssi = gNet.rssi();
     view.hostIp = gWifiCreds.hostIp.c_str();
     view.ssid = gWifiCreds.ssid.c_str();
+    view.deviceIp = sDeviceIp;
+    view.deviceMac = sDeviceMac;
     view.qrPayload = goldhorn::WifiSetupPortal::kQrPayload;
     view.portalClients = gPortal.connectedClients();
     view.bleConnected = gBle.isConnected();
@@ -304,7 +324,8 @@ void setup() {
     Serial.printf(" %s v%s — Live Goldhorn Wi-Fi + QR Setup\n", APP_NAME, APP_VERSION);
     Serial.println("================================================");
 
-    gWifiCreds = gStore.loadWifi(GOLDHORN_WIFI_SSID, GOLDHORN_WIFI_PASS, GOLDHORN_HOST_IP);
+    // Load Wi-Fi credentials strictly from NVS (no hardcoded default SSID; user selects via QR Wi-Fi Setup)
+    gWifiCreds = gStore.loadWifi("", "", GOLDHORN_HOST_IP);
     goldhorn::NetLog::logf("BOOT", "=== %s v%s | SSID='%s' IP=%s | Temp=%.1f C ===",
                            APP_NAME, APP_VERSION,
                            gWifiCreds.ssid.c_str(), gWifiCreds.hostIp.c_str(), bootTempC);
@@ -348,7 +369,7 @@ void setup() {
     });
 
     gBootStartMs = millis();
-#if !BENCH_BYPASS_WIFI_GATE
+#if !TEST_MODE
     gCtrl.beginBootConnectionWait(gBootStartMs);
 #else
     // Seed 8 sample car-audio presets for bench testing without the Goldhorn DSP connected
@@ -421,9 +442,9 @@ void loop() {
         }
     }
 
-    // Start BLE HID + Wi-Fi STA silently after the heavy 1.65s intro burst finishes
-    // (init BLE before Wi-Fi STA for clean ESP32-S3 2.4 GHz coexistence)
-    if (!gWifiStarted && (!gUi.isBootAnimating() || static_cast<uint32_t>(now - gBootStartMs) >= 1650)) {
+    // Start BLE HID + Wi-Fi STA silently during the static hold phase of the Audio Tunerz splash
+    // (after the 500ms fade-in completes, so neither fade-in nor Sonic Reactor ever stutters)
+    if (!gWifiStarted && (!gUi.isBootAnimating() || static_cast<uint32_t>(now - gBootStartMs) >= 550)) {
         gWifiStarted = true;
         gBle.begin(gCtrl.settings().btEnabled, gStore.loadPreferredBlePeer());
         startGoldhornWifi();
@@ -448,12 +469,28 @@ void loop() {
             startGoldhornWifi();
             gUiDirty = true;
         }
-    } else if (gWifiStarted) {
+    } else if (gWifiStarted && !gUi.isTransitionAnimating() && !gUi.isArcAnimating()) {
         gNet.loop();
     }
 
     // Update boot-to-Wi-Fi gating (30s timeout / auth-fail -> QR Setup) and mid-drive disconnect lockout
     if (!gPortal.isActive()) {
+        const auto ls = gNet.linkState();
+#if !TEST_MODE
+        const bool wifiUiConnected = (ls == goldhorn::NetLinkState::Connected);
+        const bool wifiUiConnecting = (ls == goldhorn::NetLinkState::ConnectingWifi ||
+                                       ls == goldhorn::NetLinkState::ConnectingDsp);
+#else
+        // In test mode, treat Wi-Fi STA association as Connected for desk UI testing
+        const bool wifiUiConnected = (ls == goldhorn::NetLinkState::Connected ||
+                                      ls == goldhorn::NetLinkState::ConnectingDsp);
+        const bool wifiUiConnecting = (ls == goldhorn::NetLinkState::ConnectingWifi);
+#endif
+        const auto wUi = wifiUiConnected ? goldhorn::WifiUiState::Connected
+                                         : (wifiUiConnecting ? goldhorn::WifiUiState::Connecting
+                                                             : goldhorn::WifiUiState::NotConnected);
+        gCtrl.setWifiUiState(wUi, !gWifiCreds.ssid.empty());
+
         const bool bootIntroDone = gWifiStarted && gUi.isBootIntroFinished();
         const auto prevPhase = gCtrl.linkPhase();
         const auto prevScr = gCtrl.screen();
@@ -540,7 +577,7 @@ void loop() {
     const auto prevScreen = gCtrl.screen();
     const bool prevSwitching = gCtrl.isPresetSwitching();
     dispatchActions(gCtrl.tick(now));
-#if BENCH_BYPASS_WIFI_GATE
+#if TEST_MODE
     if (gBenchSwitchActive && static_cast<int32_t>(now - gBenchSwitchDoneMs) >= 0) {
         gBenchSwitchActive = false;
         goldhorn::GoldhornDspState benchDsp = gCtrl.dspState();
@@ -574,8 +611,8 @@ void loop() {
     }
 
     // 7. Pump Sonic Reactor boot animation, then drive 60fps LVGL UI
-#if BENCH_BYPASS_WIFI_GATE
-    const bool bootReady = static_cast<uint32_t>(now - gBootStartMs) >= 3000;
+#if TEST_MODE
+    const bool bootReady = static_cast<uint32_t>(now - gBootStartMs) >= 6200;
 #else
     const bool bootReady = (gCtrl.linkPhase() == goldhorn::LinkPhase::Connected);
 #endif

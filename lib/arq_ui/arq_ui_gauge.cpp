@@ -8,7 +8,11 @@
 LV_FONT_DECLARE(arq_font_sport_112);
 LV_IMG_DECLARE(arq_img_arq_pro);
 LV_IMG_DECLARE(arq_img_goldhorn);
+LV_IMG_DECLARE(arq_img_stripes);
 LV_IMG_DECLARE(arq_img_mute_text);
+LV_IMG_DECLARE(arq_txt_master);
+LV_IMG_DECLARE(arq_txt_subwoofer);
+LV_IMG_DECLARE(arq_txt_volume_sub);
 
 namespace goldhorn {
 
@@ -65,28 +69,15 @@ void ArqUi::buildGaugeLayer() {
     lv_obj_clear_flag(needleLine_, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(needleLine_, LV_OBJ_FLAG_HIDDEN);
 
-    // 2. Mode Divider Row: "—  MASTER VOLUME  —"
-    modeLabel_ = lv_label_create(gaugeLayer_);
-    lv_obj_set_style_text_font(modeLabel_, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_letter_space(modeLabel_, 3, 0);
-    lv_obj_set_style_text_color(modeLabel_, lv_color_hex(kColSilver), 0);
-    lv_label_set_text(modeLabel_, "MASTER VOLUME");
-    lv_obj_align(modeLabel_, LV_ALIGN_TOP_MID, 0, 108);
-    lv_obj_update_layout(modeLabel_);
+    // 2. Motorsport Header: /// + italic "MASTER"/"SUBWOOFER" + spaced italic "V O L U M E"
+    gaugeStripesImg_ = createAlphaImg(gaugeLayer_, &arq_img_stripes, kColRaceRed);
+    lv_obj_align(gaugeStripesImg_, LV_ALIGN_TOP_MID, 0, 74);
 
-    divLeft_ = lv_obj_create(gaugeLayer_);
-    lv_obj_remove_style_all(divLeft_);
-    lv_obj_set_size(divLeft_, 26, 2);
-    lv_obj_set_style_bg_color(divLeft_, lv_color_hex(kColRaceRed), 0);
-    lv_obj_set_style_bg_opa(divLeft_, LV_OPA_COVER, 0);
-    lv_obj_align_to(divLeft_, modeLabel_, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+    gaugeTitleImg_ = createAlphaImg(gaugeLayer_, &arq_txt_master, kColWhite);
+    lv_obj_align(gaugeTitleImg_, LV_ALIGN_TOP_MID, 0, 93);
 
-    divRight_ = lv_obj_create(gaugeLayer_);
-    lv_obj_remove_style_all(divRight_);
-    lv_obj_set_size(divRight_, 26, 2);
-    lv_obj_set_style_bg_color(divRight_, lv_color_hex(kColRaceRed), 0);
-    lv_obj_set_style_bg_opa(divRight_, LV_OPA_COVER, 0);
-    lv_obj_align_to(divRight_, modeLabel_, LV_ALIGN_OUT_RIGHT_MID, 12, 0);
+    gaugeSubImg_ = createAlphaImg(gaugeLayer_, &arq_txt_volume_sub, 0xAEB6C4);
+    lv_obj_align(gaugeSubImg_, LV_ALIGN_TOP_MID, 0, 120);
 
     // 3. Giant 110px Eurostile Black Italic Readout wrapped in a 2-stage clipping container:
     //    - Inner valueClip_ [52..335, 158..243] (284x86) clips lv_label's font_h/4 ext_draw_size;
@@ -121,10 +112,7 @@ void ArqUi::buildGaugeLayer() {
     lv_obj_align(muteTextImg_, LV_ALIGN_CENTER, 0, 6);
     lv_obj_add_flag(muteTextImg_, LV_OBJ_FLAG_HIDDEN);
 
-    // 4. "GOLDHORN" Wordmark at Top & "ARQ [PRO]" Emblem at Bottom
-    goldhornImg_ = createAlphaImg(gaugeLayer_, &arq_img_goldhorn, kColWhite);
-    lv_obj_align(goldhornImg_, LV_ALIGN_TOP_MID, 0, 75);
-
+    // 4. "ARQ [PRO]" Emblem at Bottom
     arqProImg_ = lv_img_create(gaugeLayer_);
     lv_obj_remove_style_all(arqProImg_);
     lv_img_set_src(arqProImg_, &arq_img_arq_pro);
@@ -286,15 +274,9 @@ void ArqUi::updateGauge(const ControllerState& ctrl) {
         // Snap accent color immediately on frame 1 so the arc sweep glides at 60fps (no 122K px per-frame color morph)
         const lv_color_t accent = lv_color_hex(isSub ? kColSubCyan : kColRaceRed);
         lv_obj_set_style_arc_color(arc_, accent, LV_PART_INDICATOR);
-        lv_obj_set_style_bg_color(divLeft_, accent, 0);
-        lv_obj_set_style_bg_color(divRight_, accent, 0);
 
-        lv_label_set_text(modeLabel_, isSub ? "SUBWOOFER" : "MASTER VOLUME");
-        lv_obj_update_layout(modeLabel_);
-        lv_obj_align(modeLabel_, LV_ALIGN_TOP_MID, 0, 108);
-        lv_obj_align_to(divLeft_, modeLabel_, LV_ALIGN_OUT_LEFT_MID, -12, 0);
-        lv_obj_align_to(divRight_, modeLabel_, LV_ALIGN_OUT_RIGHT_MID, 12, 0);
-        lv_obj_set_style_text_color(modeLabel_, lv_color_hex(kColSilver), 0);
+        lv_img_set_src(gaugeTitleImg_, isSub ? &arq_txt_subwoofer : &arq_txt_master);
+        lv_obj_align(gaugeTitleImg_, LV_ALIGN_TOP_MID, 0, 93);
         lv_obj_set_style_text_color(valueLabel_, lv_color_hex(kColWhite), 0);
 
         if (muted) {

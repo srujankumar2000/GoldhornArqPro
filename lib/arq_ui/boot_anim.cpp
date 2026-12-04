@@ -1,9 +1,33 @@
 #include "boot_anim.h"
 
 #include <esp_heap_caps.h>
+#include <lvgl.h>
 #include <rom/miniz.h>
 #include <algorithm>
 #include <cstring>
+
+LV_IMG_DECLARE(arq_img_audiotunerz_boot);
+
+namespace {
+
+inline uint16_t scaleRgb565(uint16_t px, uint8_t alpha) {
+    if (px == 0 || alpha == 0) return 0;
+    if (alpha == 255) return px;
+    const uint32_t a = static_cast<uint32_t>(alpha) + 1U;
+    const uint32_t r = (((px >> 11) & 0x1FU) * a) >> 8;
+    const uint32_t g = (((px >> 5) & 0x3FU) * a) >> 8;
+    const uint32_t b = ((px & 0x1FU) * a) >> 8;
+    return static_cast<uint16_t>((r << 11) | (g << 5) | b);
+}
+
+inline uint8_t smoothstepAlpha(uint32_t elapsed, uint32_t dur) {
+    if (elapsed >= dur) return 255;
+    const float t = static_cast<float>(elapsed) / static_cast<float>(dur);
+    const float s = t * t * (3.0f - 2.0f * t);
+    return static_cast<uint8_t>(s * 255.0f + 0.5f);
+}
+
+}  // namespace
 
 extern "C" {
 extern const uint16_t kBootRleFrameCount;
@@ -18,7 +42,7 @@ extern const uint8_t kBootRleCompressed[];
 
 namespace goldhorn {
 
-bool BootRlePlayer::start(Arduino_GFX* display, uint32_t frameIntervalMs, uint16_t startFrame) {
+bool BootRlePlayer::start(AmoledQspiDisplay* display, uint32_t frameIntervalMs, uint16_t startFrame) {
     stop();
     if (!display || kBootRleFrameCount == 0) return false;
 
@@ -67,20 +91,30 @@ bool BootRlePlayer::start(Arduino_GFX* display, uint32_t frameIntervalMs, uint16
 
     gfx_ = display;
     frameIntervalMs_ = frameIntervalMs;
-    // Keyframes are at 0 and kEqLoopStartFrame (27); clamp any other startFrame to 0
     const uint16_t first = (startFrame == kEqLoopStartFrame && startFrame < kBootRleFrameCount)
                                ? kEqLoopStartFrame
                                : 0;
     curFrame_ = first;
     active_ = true;
 
-    // Draw full first frame so logo + EQ cleanly paint over any previous screen
-    decodeAndDrawFrame(first, false);
-    curFrame_ = first + 1;
-    if (curFrame_ >= kBootRleFrameCount) {
-        curFrame_ = kEqLoopStartFrame;
+    if (first == 0) {
+        // Cold boot: clear to pitch-black and start 60fps Audio Tunerz fade-in / hold / fade-out splash
+        memset(frameBuf_, 0, totalPx * sizeof(uint16_t));
+        gfx_->draw16bitRGBBitmap(0, 0, frameBuf_, kBootRleWidth, kBootRleHeight);
+        inSplash_ = true;
+        splashStartMs_ = millis();
+        lastSplashAlpha_ = 0;
+        lastFrameMs_ = splashStartMs_;
+    } else {
+        // Reconnect overlay: jump straight into seamless EQ loop
+        inSplash_ = false;
+        decodeAndDrawFrame(first, false);
+        curFrame_ = first + 1;
+        if (curFrame_ >= kBootRleFrameCount) {
+            curFrame_ = kEqLoopStartFrame;
+        }
+        lastFrameMs_ = millis();
     }
-    lastFrameMs_ = millis();
     Serial.printf("[BOOT] Sonic Reactor inflated (%u KB -> %u KB in %lu ms), frame %u (EQ loop %u..%u)\n",
                   static_cast<unsigned>(kBootRleCompressedSize / 1024U),
                   static_cast<unsigned>(rleBytes / 1024U),
@@ -91,8 +125,63 @@ bool BootRlePlayer::start(Arduino_GFX* display, uint32_t frameIntervalMs, uint16
     return true;
 }
 
+void BootRlePlayer::drawSplashFrame(uint8_t alpha) {
+    if (!gfx_ || !frameBuf_ || !arq_img_audiotunerz_boot.data) return;
+    const uint16_t logoW = arq_img_audiotunerz_boot.header.w;
+    const uint16_t logoH = arq_img_audiotunerz_boot.header.h;
+    const uint16_t x0 = (kBootRleWidth - logoW) / 2;
+    const uint16_t y0 = (kBootRleHeight - logoH) / 2;
+    const size_t count = static_cast<size_t>(logoW) * static_cast<size_t>(logoH);
+    const auto* srcPx = reinterpret_cast<const uint16_t*>(arq_img_audiotunerz_boot.data);
+
+    if (alpha == 0) {
+        memset(frameBuf_, 0, count * sizeof(uint16_t));
+    } else if (alpha == 255) {
+        memcpy(frameBuf_, srcPx, count * sizeof(uint16_t));
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            frameBuf_[i] = scaleRgb565(srcPx[i], alpha);
+        }
+    }
+    gfx_->draw16bitRGBBitmap(static_cast<int16_t>(x0), static_cast<int16_t>(y0),
+                             frameBuf_, static_cast<int16_t>(logoW), static_cast<int16_t>(logoH));
+}
+
 bool BootRlePlayer::update(uint32_t nowMs, bool dspReady) {
     if (!active_) return false;
+
+    if (inSplash_) {
+        static constexpr uint32_t kFadeInMs  = 500;
+        static constexpr uint32_t kHoldEndMs = 1700;
+        static constexpr uint32_t kTotalMs   = 2200;
+
+        const uint32_t elapsed = static_cast<uint32_t>(nowMs - splashStartMs_);
+        if (elapsed >= kTotalMs) {
+            if (lastSplashAlpha_ != 0) {
+                lastSplashAlpha_ = 0;
+                drawSplashFrame(0);
+            }
+            inSplash_ = false;
+            decodeAndDrawFrame(0, false);
+            curFrame_ = 1;
+            lastFrameMs_ = nowMs;
+            return true;
+        }
+        if (static_cast<uint32_t>(nowMs - lastFrameMs_) >= 16) {
+            lastFrameMs_ = nowMs;
+            uint8_t alpha = 255;
+            if (elapsed < kFadeInMs) {
+                alpha = smoothstepAlpha(elapsed, kFadeInMs);
+            } else if (elapsed >= kHoldEndMs) {
+                alpha = static_cast<uint8_t>(255U - smoothstepAlpha(elapsed - kHoldEndMs, kTotalMs - kHoldEndMs));
+            }
+            if (alpha != lastSplashAlpha_) {
+                lastSplashAlpha_ = alpha;
+                drawSplashFrame(alpha);
+            }
+        }
+        return true;
+    }
 
     // Once intro finishes AND Goldhorn DSP is connected (:6600 + :3331), hand off cleanly to Master Volume!
     if (dspReady && curFrame_ >= kEqLoopStartFrame) {
@@ -113,7 +202,6 @@ bool BootRlePlayer::update(uint32_t nowMs, bool dspReady) {
                 stop();
                 return false;
             }
-            // Seamless infinite loop over the glowing EQ cycle (frames 27..44) until DSP connects
             curFrame_ = (kEqLoopStartFrame < kBootRleFrameCount) ? kEqLoopStartFrame : 0;
         }
     }
@@ -123,6 +211,7 @@ bool BootRlePlayer::update(uint32_t nowMs, bool dspReady) {
 
 void BootRlePlayer::stop() {
     active_ = false;
+    inSplash_ = false;
     if (rleBuf_) {
         free(rleBuf_);
         rleBuf_ = nullptr;
@@ -149,7 +238,6 @@ void BootRlePlayer::decodeAndDrawFrame(uint16_t frameIdx, bool eqStripOnly) {
     while (src < end && dst < dstEnd) {
         const uint16_t ctrl = *src++;
         if (ctrl & 0x8000U) {
-            // Repeat run (1..32767)
             if (src >= end) break;
             const uint32_t count = ctrl & 0x7FFFU;
             const uint16_t pixel = *src++;
@@ -163,26 +251,22 @@ void BootRlePlayer::decodeAndDrawFrame(uint16_t frameIdx, bool eqStripOnly) {
                 }
             }
         } else if (ctrl & 0x4000U) {
-            // Skip unchanged pixels from previous frame (1..16383)
             const uint32_t count = ctrl & 0x3FFFU;
             const size_t n = std::min<size_t>(count, static_cast<size_t>(dstEnd - dst));
             dst += n;
         } else {
-            // Literal run (1..16383)
-            const uint32_t count = ctrl & 0x3FFFU;
             const size_t avail = static_cast<size_t>(end - src);
-            const size_t n = std::min<size_t>(std::min<size_t>(count, avail), static_cast<size_t>(dstEnd - dst));
+            const size_t n = std::min<size_t>(ctrl, std::min<size_t>(avail, static_cast<size_t>(dstEnd - dst)));
             memcpy(dst, src, n * sizeof(uint16_t));
             src += n;
             dst += n;
         }
     }
 
-    // During EQ loop (frames 27..44), top logo pixels never change -> blit only EQ band (y=290..356) for ultra-fast 1.2ms QSPI!
-    if (eqStripOnly) {
-        constexpr int16_t kEqY = 290;  // Even start Y for CO5300
-        constexpr int16_t kEqH = 66;   // Even height covering entire EQ glow
-        gfx_->draw16bitRGBBitmap(0, kEqY, frameBuf_ + (kEqY * kBootRleWidth), kBootRleWidth, kEqH);
+    if (eqStripOnly && kBootRleHeight >= 230) {
+        static constexpr int16_t kEqY = 230;
+        const int16_t eqH = static_cast<int16_t>(kBootRleHeight - kEqY);
+        gfx_->draw16bitRGBBitmap(0, kEqY, frameBuf_ + static_cast<size_t>(kEqY) * kBootRleWidth, kBootRleWidth, eqH);
     } else {
         gfx_->draw16bitRGBBitmap(0, 0, frameBuf_, kBootRleWidth, kBootRleHeight);
     }

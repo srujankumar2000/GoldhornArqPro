@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Arduino.h>
-#include <Arduino_GFX_Library.h>
 #include <TouchDrv.hpp>
+#include "amoled_qspi.h"
 
 enum class BoardRevision : uint8_t {
     Unknown = 0,
@@ -41,7 +41,7 @@ public:
     const char* revisionName() const;
 
     // Direct QSPI display driver (used by LVGL flush callback)
-    Arduino_GFX* display() { return gfx_; }
+    goldhorn::AmoledQspiDisplay* display() { return gfx_; }
     void setBrightness(uint8_t level);
     uint8_t brightness() const { return brightness_; }
     void powerOffDisplay();
@@ -78,8 +78,7 @@ private:
     bool foundChsc5816_ = false;
     bool foundCst816_ = false;
 
-    Arduino_DataBus* bus_ = nullptr;
-    Arduino_GFX* gfx_ = nullptr;
+    goldhorn::AmoledQspiDisplay* gfx_ = nullptr;
     TouchDrvInterface* touch_ = nullptr;
 
     uint8_t brightness_ = 200;

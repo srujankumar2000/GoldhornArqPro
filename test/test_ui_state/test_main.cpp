@@ -179,20 +179,33 @@ void test_auto_return_and_night_auto_dim() {
     TEST_ASSERT_FALSE(ctrl.onWakeTap(11600));
     ctrl.onLongPress(12000);  // Enter Settings
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
+    // Settings stays bright and open for 15s, then auto-returns to Master Volume (still bright!)
+    ctrl.tick(17000);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
+    TEST_ASSERT_FALSE(ctrl.isDimmed());
     ctrl.tick(22000);
+    TEST_ASSERT_FALSE(ctrl.isDimmed());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
+    ctrl.tick(27000);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::MasterVolume), static_cast<int>(ctrl.screen()));
+    TEST_ASSERT_FALSE(ctrl.isDimmed());
+    // Auto-dim triggers 10s AFTER returning to Master Volume (27000 + 10000 = 37000)
+    ctrl.tick(36999);
+    TEST_ASSERT_FALSE(ctrl.isDimmed());
+    ctrl.tick(37000);
     TEST_ASSERT_TRUE(ctrl.isDimmed());
-    TEST_ASSERT_TRUE(ctrl.onWakeTap(22500));
+    TEST_ASSERT_TRUE(ctrl.onWakeTap(37500));
     TEST_ASSERT_FALSE(ctrl.isDimmed());
     TEST_ASSERT_EQUAL_UINT8(255, ctrl.targetBrightnessByte());
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::MasterVolume), static_cast<int>(ctrl.screen()));
 
     // Boot animation keeping idle timer fresh prevents immediate post-boot auto-dim
-    ctrl.resetIdleTimer(35000);
-    ctrl.tick(35000);
-    TEST_ASSERT_FALSE(ctrl.isDimmed());
-    ctrl.tick(44999);
-    TEST_ASSERT_FALSE(ctrl.isDimmed());
+    ctrl.resetIdleTimer(45000);
     ctrl.tick(45000);
+    TEST_ASSERT_FALSE(ctrl.isDimmed());
+    ctrl.tick(54999);
+    TEST_ASSERT_FALSE(ctrl.isDimmed());
+    ctrl.tick(55000);
     TEST_ASSERT_TRUE(ctrl.isDimmed());
 }
 
@@ -223,6 +236,10 @@ void test_settings_cycling_and_auto_dim_options() {
     TEST_ASSERT_EQUAL_UINT16(0, ctrl.settings().autoDimSec);
     ctrl.tick(62000);
     TEST_ASSERT_FALSE(ctrl.isDimmed());
+    // Settings auto-returned to MasterVolume during the 60s idle; re-enter Settings & return to AutoDim
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::MasterVolume), static_cast<int>(ctrl.screen()));
+    ctrl.onLongPress(62010);
+    ctrl.onRotaryDelta(+4, 62020);
     ctrl.onShortPress(62050);
     TEST_ASSERT_EQUAL_UINT16(5, ctrl.settings().autoDimSec);
     ctrl.onShortPress(62060);
@@ -262,24 +279,12 @@ void test_settings_cycling_and_auto_dim_options() {
     ctrl.onShortPress(62120);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(PresetAction::Stay), static_cast<int>(ctrl.settings().afterPreset));
 
-    // About (index 9): default focus on Back (0); +1 focuses More (1) -> opens Device Info -> press closes; Back returns to Settings
+    // Update Firmware (index 9) -> placeholder
     ctrl.onRotaryDelta(+1, 62125);
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::About), static_cast<int>(ctrl.focusedSettingsItem()));
-    ctrl.onShortPress(62127);
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::About), static_cast<int>(ctrl.screen()));
-    TEST_ASSERT_EQUAL_INT(0, ctrl.focusedAboutIndex());
-    ctrl.onRotaryDelta(+1, 62127);  // Focus More (1)
-    ctrl.onShortPress(62128);
-    TEST_ASSERT_TRUE(ctrl.isAboutDetailsOpen());
-    ctrl.onShortPress(62128);  // Close Device Info
-    TEST_ASSERT_FALSE(ctrl.isAboutDetailsOpen());
-    ctrl.onRotaryDelta(-1, 62128);  // Focus Back (0)
-    ctrl.onShortPress(62129);
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
-    TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::About), static_cast<int>(ctrl.focusedSettingsItem()));
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::UpdateFirmware), static_cast<int>(ctrl.focusedSettingsItem()));
 
-    // Reboot (index 10)
-    ctrl.onRotaryDelta(+1, 62130);
+    // Restart / Reboot (index 10)
+    ctrl.onRotaryDelta(+1, 62132);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::Reboot), static_cast<int>(ctrl.focusedSettingsItem()));
     auto reb = ctrl.onShortPress(62140);
     TEST_ASSERT_TRUE(reb.rebootDevice);
@@ -313,8 +318,24 @@ void test_settings_cycling_and_auto_dim_options() {
     TEST_ASSERT_TRUE(confirmReset.factoryReset);
     TEST_ASSERT_FALSE(ctrl.isFactoryResetPopupOpen());
 
+    // About (index 12, after Factory Reset): default focus on Back (0); +1 focuses More (1) -> opens Device Info -> press closes; Back returns to Settings
+    ctrl.onRotaryDelta(+1, 62150);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::About), static_cast<int>(ctrl.focusedSettingsItem()));
+    ctrl.onShortPress(62151);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::About), static_cast<int>(ctrl.screen()));
+    TEST_ASSERT_EQUAL_INT(0, ctrl.focusedAboutIndex());
+    ctrl.onRotaryDelta(+1, 62152);  // Focus More (1)
+    ctrl.onShortPress(62153);
+    TEST_ASSERT_TRUE(ctrl.isAboutDetailsOpen());
+    ctrl.onShortPress(62154);  // Close Device Info
+    TEST_ASSERT_FALSE(ctrl.isAboutDetailsOpen());
+    ctrl.onRotaryDelta(-1, 62155);  // Focus Back (0)
+    ctrl.onShortPress(62156);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(ctrl.screen()));
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::About), static_cast<int>(ctrl.focusedSettingsItem()));
+
     // Exit Settings back to MasterVolume
-    ctrl.onLongPress(62150);
+    ctrl.onLongPress(62160);
     TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::MasterVolume), static_cast<int>(ctrl.screen()));
 }
 
@@ -810,6 +831,43 @@ void test_thermal_guard_throttle_hysteresis_and_shutdown() {
     TEST_ASSERT_FALSE(ThermalGuard::isSafeToResumeFromSleep(65.0f));
 }
 
+void test_firmware_update_screen_lifecycle_and_lockout() {
+    ControllerState c(0);
+    // Open Settings -> scroll to UpdateFirmware -> press
+    c.onLongPress(100);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(c.screen()));
+    c.onRotaryDelta(static_cast<int>(SettingsItem::UpdateFirmware), 200);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::UpdateFirmware),
+                          static_cast<int>(c.focusedSettingsItem()));
+
+    auto act = c.onShortPress(300);
+    TEST_ASSERT_TRUE(act.enterFirmwareUpdate);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::FirmwareUpdate), static_cast<int>(c.screen()));
+
+    // Never auto-returns and never auto-dims while waiting for OTA upload
+    c.tick(60000);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::FirmwareUpdate), static_cast<int>(c.screen()));
+    TEST_ASSERT_FALSE(c.isDimmed());
+
+    // While OTA is actively flashing, short press and long press are locked out
+    c.setOtaInProgress(true);
+    auto blockedShort = c.onShortPress(61000);
+    TEST_ASSERT_FALSE(blockedShort.exitFirmwareUpdate);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::FirmwareUpdate), static_cast<int>(c.screen()));
+
+    auto blockedLong = c.onLongPress(62000);
+    TEST_ASSERT_FALSE(blockedLong.exitFirmwareUpdate);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::FirmwareUpdate), static_cast<int>(c.screen()));
+
+    // Once OTA is idle (or failed), pressing knob exits cleanly back to Settings focused on UpdateFirmware
+    c.setOtaInProgress(false);
+    auto exitAct = c.onShortPress(63000);
+    TEST_ASSERT_TRUE(exitAct.exitFirmwareUpdate);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(ScreenId::Settings), static_cast<int>(c.screen()));
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(SettingsItem::UpdateFirmware),
+                          static_cast<int>(c.focusedSettingsItem()));
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -827,5 +885,6 @@ int main(int argc, char** argv) {
     RUN_TEST(test_mid_drive_disconnect_grace_lockout_and_recovery);
     RUN_TEST(test_player_screen_controls_auto_return_and_resets);
     RUN_TEST(test_thermal_guard_throttle_hysteresis_and_shutdown);
+    RUN_TEST(test_firmware_update_screen_lifecycle_and_lockout);
     return UNITY_END();
 }

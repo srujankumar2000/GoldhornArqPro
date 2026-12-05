@@ -12,6 +12,7 @@ namespace {
 constexpr uint8_t kBuzzerLedcChannel = 0;
 constexpr uint32_t kDebounceMs = 25;
 constexpr uint32_t kLongPressMs = 600;
+constexpr uint32_t kHardResetMs = 6000;
 constexpr uint32_t kDoubleTapWindowMs = 250;
 constexpr uint32_t kTouchPollActiveMs = 16;   // ~60 Hz while finger is down
 constexpr uint32_t kTouchPollIdleMs   = 25;   // ~40 Hz idle (cuts I2C bus load by 25x!)
@@ -52,6 +53,7 @@ bool BoardHal::begin() {
     // 3. Scan I2C bus to auto-detect board revision
     Wire.begin(TOUCH_SDA, TOUCH_SCL);
     Wire.setClock(400000);
+    Wire.setTimeOut(20);
     scanI2C();
 
     if (foundChsc5816_) {
@@ -265,11 +267,15 @@ ButtonEvent BoardHal::pollButton() {
         if (btnStable_ == LOW) {
             btnPressedAtMs_ = now;
             btnLongFired_ = false;
+            btnHardResetFired_ = false;
         } else {
             if (!btnLongFired_) {
                 return ButtonEvent::ShortPress;
             }
         }
+    } else if (btnStable_ == LOW && !btnHardResetFired_ && (now - btnPressedAtMs_) >= kHardResetMs) {
+        btnHardResetFired_ = true;
+        return ButtonEvent::HardReset;
     } else if (btnStable_ == LOW && !btnLongFired_ && (now - btnPressedAtMs_) >= kLongPressMs) {
         btnLongFired_ = true;
         return ButtonEvent::LongPress;

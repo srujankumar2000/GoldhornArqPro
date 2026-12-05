@@ -18,6 +18,9 @@ struct NetStatusView {
     const char* deviceMac = "";
     const char* qrPayload = "WIFI:T:nopass;S:Arq-Pro-Setup;;";
     int portalClients = 0;
+    uint8_t otaState = 0;   // 0=Idle, 1=Uploading, 2=Success, 3=Failed
+    uint8_t otaPercent = 0; // 0..100
+    const char* otaError = "";
     bool bleConnected = false;
     bool blePairing = false;
     int bleBonds = 0;
@@ -53,6 +56,7 @@ public:
     void flashPlayerButton(int buttonIdx);  // 0=Prev, 1=Play/Pause, 2=Next
     bool consumeNeedsSync();
     void loop(bool dspReady);
+    void refreshNow() { lv_timer_handler(); }
     bool captureScreenshot(Stream& out);
     void runFpsBenchmark(Stream& out);
 
@@ -66,6 +70,7 @@ private:
     void buildBluetoothMenuLayer();
     void buildAboutLayer();
     void buildWifiSetupLayer();
+    void buildFirmwareUpdateLayer();
     void buildOverlays();
 
     void updateNeedleGeometry(lv_obj_t* lineObj, lv_point_t* pts, float arcScaledVal, bool visible);
@@ -88,6 +93,7 @@ private:
     void updateBluetoothMenu(const ControllerState& ctrl, const NetStatusView& net);
     void updateAbout(const ControllerState& ctrl, const NetStatusView& net);
     void updateWifiSetup(const NetStatusView& net);
+    void updateFirmwareUpdate(const NetStatusView& net);
     void updateOverlays(const ControllerState& ctrl, const NetStatusView& net);
 
     lv_disp_draw_buf_t drawBuf_{};
@@ -112,6 +118,21 @@ private:
     lv_obj_t* wifiSetupStatusLabel_ = nullptr;
     std::string lastQrPayload_;
 
+    // Firmware Update (QR Captive Portal OTA) screen widgets
+    lv_obj_t* fwUpdateLayer_ = nullptr;
+    lv_obj_t* fwQrGroup_ = nullptr;
+    lv_obj_t* fwQrWidget_ = nullptr;
+    lv_obj_t* fwQrStatusLabel_ = nullptr;
+    lv_obj_t* fwProgGroup_ = nullptr;
+    lv_obj_t* fwProgArc_ = nullptr;
+    lv_obj_t* fwUpdatingGroup_ = nullptr;
+    lv_obj_t* fwProgPctLabel_ = nullptr;
+    lv_obj_t* fwCompleteGroup_ = nullptr;
+    lv_obj_t* fwFailedGroup_ = nullptr;
+    lv_obj_t* fwFailMsgLabel_ = nullptr;
+    std::string lastFwQrPayload_;
+    uint32_t lastFwUpdateHash_ = 0;
+
     // Motorsport Gauge widgets (Master Volume & Subwoofer)
     lv_obj_t* arc_ = nullptr;
     lv_obj_t* needleLine_ = nullptr;
@@ -120,6 +141,8 @@ private:
     lv_obj_t* gaugeStripesImg_ = nullptr;
     lv_obj_t* gaugeTitleImg_ = nullptr;
     lv_obj_t* gaugeSubImg_ = nullptr;
+    lv_obj_t* divLeft_ = nullptr;
+    lv_obj_t* divRight_ = nullptr;
     lv_obj_t* valueBox_ = nullptr;
     lv_obj_t* valueLabel_ = nullptr;
     lv_obj_t* muteTextImg_ = nullptr;

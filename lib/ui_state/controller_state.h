@@ -17,6 +17,7 @@ enum class ScreenId : uint8_t {
     BluetoothMenu,
     About,
     WifiSetup,
+    FirmwareUpdate,
 };
 
 enum class LinkPhase : uint8_t {
@@ -75,9 +76,10 @@ enum class SettingsItem : uint8_t {
     VolumeDisplay,
     Buzzer,
     AfterPreset,
-    About,
+    UpdateFirmware,
     Reboot,
     FactoryReset,
+    About,
     Back,
     Count,
 };
@@ -142,6 +144,8 @@ struct PendingActions {
     bool settingsChanged = false;
     bool enterWifiSetup = false;
     bool exitWifiSetup = false;
+    bool enterFirmwareUpdate = false;
+    bool exitFirmwareUpdate = false;
     bool reconnectWifi = false;
     bool disconnectWifi = false;
     bool resetWifi = false;
@@ -191,6 +195,8 @@ public:
     bool onWakeTap(uint32_t nowMs);  // Wakes from auto-dim on any screen; returns true if consumed
     void resetIdleTimer(uint32_t nowMs) { recordActivity(nowMs); }
     void closeWifiSetup(uint32_t nowMs);
+    void setOtaInProgress(bool active) { otaInProgress_ = active; }
+    bool isOtaInProgress() const { return otaInProgress_; }
 
     // Bluetooth media connection, bonded peer list & optional companion metadata updates
     void setBleConnected(bool connected, uint32_t nowMs);
@@ -220,10 +226,12 @@ public:
     LinkPhase linkPhase() const { return linkPhase_; }
     bool everConnected() const { return everConnected_; }
     bool isControlsLocked() const {
-        return connectionGating_ && screen_ != ScreenId::WifiSetup && linkPhase_ != LinkPhase::Connected;
+        return connectionGating_ && screen_ != ScreenId::WifiSetup &&
+               screen_ != ScreenId::FirmwareUpdate && linkPhase_ != LinkPhase::Connected;
     }
     bool showReconnectingOverlay() const {
-        return connectionGating_ && screen_ != ScreenId::WifiSetup && linkPhase_ == LinkPhase::Reconnecting;
+        return connectionGating_ && screen_ != ScreenId::WifiSetup &&
+               screen_ != ScreenId::FirmwareUpdate && linkPhase_ == LinkPhase::Reconnecting;
     }
     int displayedMasterVolume() const { return muted_ ? 0 : masterVolume_; }
     int masterMax() const { return kMasterStepMax; }
@@ -324,6 +332,7 @@ private:
     bool everConnected_ = false;
     bool awaitingInitialConnect_ = false;
     bool wifiSetupFromSettings_ = false;
+    bool otaInProgress_ = false;
     bool disconnectPending_ = false;
     uint32_t connectWaitStartMs_ = 0;
     uint32_t disconnectSinceMs_ = 0;

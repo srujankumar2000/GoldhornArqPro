@@ -14,6 +14,7 @@ enum class ButtonEvent : uint8_t {
     None = 0,
     ShortPress,
     LongPress,
+    HardReset,
 };
 
 enum class TouchGesture : uint8_t {
@@ -93,6 +94,7 @@ private:
     uint32_t btnLastDebounceMs_ = 0;
     uint32_t btnPressedAtMs_ = 0;
     bool btnLongFired_ = false;
+    bool btnHardResetFired_ = false;
 
     // Touch gesture tracking (throttled I2C polling)
     uint32_t touchLastPollMs_ = 0;

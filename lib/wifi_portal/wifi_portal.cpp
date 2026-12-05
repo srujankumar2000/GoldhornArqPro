@@ -1,5 +1,6 @@
 #include "wifi_portal.h"
 
+#include <Update.h>
 #include <WiFi.h>
 #include <algorithm>
 #include <cstdio>
@@ -10,7 +11,6 @@ namespace goldhorn {
 
 namespace {
 
-constexpr uint32_t kAutoRescanIntervalMs = 6000;
 constexpr uint32_t kWifiTestTimeoutMs    = 12000;
 constexpr uint32_t kDspProbeTimeoutMs    = 3500;
 constexpr uint32_t kSuccessHoldMs        = 1300;
@@ -31,10 +31,6 @@ String htmlEscape(const char* data, size_t len) {
         }
     }
     return out;
-}
-
-String htmlEscape(const std::string& in) {
-    return htmlEscape(in.data(), in.size());
 }
 
 String jsonEscape(const std::string& in) {
@@ -69,9 +65,10 @@ void addSecurityHeaders(WebServer& srv) {
 
 }  // namespace
 
-void WifiSetupPortal::start(const WifiCredentials& current) {
+void WifiSetupPortal::start(const WifiCredentials& current, PortalMode mode) {
     if (active_) return;
 
+    mode_ = mode;
     current_ = current;
     if (current_.hostIp.empty()) {
         current_.hostIp = "192.168.8.1";
@@ -84,9 +81,18 @@ void WifiSetupPortal::start(const WifiCredentials& current) {
     dspRxBuf_.clear();
     dspProbeClient_.stop();
     scannedNets_.clear();
+
+    otaStatus_ = OtaStatus{};
+    otaAborted_ = false;
+    otaFirstChunkChecked_ = false;
+    otaLastNotifiedPct_ = 255;
+    otaLastNotifyMs_ = 0;
+    otaSuccessAtMs_ = 0;
+
     active_ = true;
 
-    Serial.println("[PORTAL] Starting Arq-Pro Wi-Fi Setup Captive Portal...");
+    Serial.printf("[PORTAL] Starting Arq-Pro %s Captive Portal...\n",
+                  mode_ == PortalMode::FirmwareUpdate ? "Firmware Update" : "Wi-Fi Setup");
     WiFi.disconnect(false);
     WiFi.setHostname("Arq-Pro");
     WiFi.mode(WIFI_AP_STA);
@@ -96,21 +102,47 @@ void WifiSetupPortal::start(const WifiCredentials& current) {
     WiFi.softAPConfig(apIp, apIp, mask);
     WiFi.softAP(kSetupApSsid);  // Open AP so phone QR scan joins in 1 tap
 
-    // Redirect all DNS queries to 192.168.4.1 so iOS/Android Captive Portal pops up automatically
+    // Redirect all DNS queries to 192.168.4.1; NOERROR for AAAA/HTTPS queries is required for iOS 17/18 CNA!
+    dns_.setTTL(60);
+    dns_.setErrorReplyCode(DNSReplyCode::NoError);
     dns_.start(53, "*", apIp);
 
-    server_.on("/", HTTP_GET, [this]() { handleRoot(); });
-    server_.on("/scan", HTTP_GET, [this]() { handleScan(); });
-    server_.on("/save", HTTP_POST, [this]() { handleSave(); });
-    server_.on("/status", HTTP_GET, [this]() { handleStatus(); });
-    server_.on("/logs", HTTP_GET, [this]() { handleLogsPage(); });
-    server_.on("/logs.txt", HTTP_GET, [this]() { handleLogsRaw(); });
-    server_.on("/logs/clear", HTTP_POST, [this]() { handleLogsClear(); });
-    // Common iOS / Android captive portal probe endpoints
-    server_.on("/hotspot-detect.html", HTTP_GET, [this]() { handleRoot(); });
-    server_.on("/library/test/success.html", HTTP_GET, [this]() { handleRoot(); });
-    server_.on("/generate_204", HTTP_GET, [this]() { handleRoot(); });
-    server_.onNotFound([this]() { handleRoot(); });
+    if (!routesRegistered_) {
+        routesRegistered_ = true;
+        server_.on("/", HTTP_GET, [this]() {
+            if (mode_ == PortalMode::FirmwareUpdate) handleUpdatePage();
+            else handleRoot();
+        });
+        server_.on("/scan", HTTP_GET, [this]() { handleScan(); });
+        server_.on("/save", HTTP_POST, [this]() { handleSave(); });
+        server_.on("/status", HTTP_GET, [this]() { handleStatus(); });
+        server_.on("/update", HTTP_GET, [this]() { handleUpdatePage(); });
+        server_.on("/update", HTTP_POST,
+                   [this]() { handleUpdateComplete(); },
+                   [this]() { handleUpdateUpload(); });
+        server_.on("/logs", HTTP_GET, [this]() { handleLogsPage(); });
+        server_.on("/logs.txt", HTTP_GET, [this]() { handleLogsRaw(); });
+        server_.on("/logs/clear", HTTP_POST, [this]() { handleLogsClear(); });
+
+        // Common iOS / Android / Windows captive portal probe endpoints -> 302 redirect to portal IP
+        auto captiveRedirect = [this]() {
+            const char* target = (mode_ == PortalMode::FirmwareUpdate)
+                                     ? "http://192.168.4.1/update"
+                                     : "http://192.168.4.1/";
+            Serial.printf("[PORTAL] Captive probe '%s' -> 302 %s\n", server_.uri().c_str(), target);
+            server_.sendHeader("Location", target, true);
+            server_.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+            server_.send(302, "text/plain", "");
+        };
+        server_.on("/hotspot-detect.html", HTTP_GET, captiveRedirect);
+        server_.on("/library/test/success.html", HTTP_GET, captiveRedirect);
+        server_.on("/generate_204", HTTP_GET, captiveRedirect);
+        server_.on("/gen_204", HTTP_GET, captiveRedirect);
+        server_.on("/connecttest.txt", HTTP_GET, captiveRedirect);
+        server_.on("/ncsi.txt", HTTP_GET, captiveRedirect);
+        server_.on("/redirect", HTTP_GET, captiveRedirect);
+        server_.onNotFound(captiveRedirect);
+    }
     server_.begin();
 
     // Do NOT scan immediately on SoftAP start: keeping the radio locked on channel 1 lets
@@ -139,10 +171,18 @@ void WifiSetupPortal::loop() {
     if (!active_) return;
     dns_.processNextRequest();
     server_.handleClient();
-    pollVerifyFlow();
-    if (testState_ == TestState::Idle || testState_ == TestState::Failed) {
-        pollAsyncScan();
+    if (mode_ == PortalMode::WifiSetup) {
+        pollVerifyFlow();
+        if (testState_ == TestState::Idle || testState_ == TestState::Failed) {
+            pollAsyncScan();
+        }
     }
+}
+
+bool WifiSetupPortal::isOtaRebootDue(uint32_t nowMs) const {
+    return otaStatus_.state == OtaUiState::Success &&
+           otaSuccessAtMs_ != 0 &&
+           static_cast<uint32_t>(nowMs - otaSuccessAtMs_) >= 900;
 }
 
 WifiCredentials WifiSetupPortal::consumeSavedCredentials() {
@@ -624,6 +664,253 @@ String WifiSetupPortal::buildPortalHtml() const {
 void WifiSetupPortal::handleRoot() {
     addSecurityHeaders(server_);
     server_.send(200, "text/html", buildPortalHtml());
+}
+
+void WifiSetupPortal::handleUpdatePage() {
+    addSecurityHeaders(server_);
+    server_.setContentLength(CONTENT_LENGTH_UNKNOWN);
+    server_.send(200, "text/html", "");
+    server_.sendContent_P(PSTR(
+        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>Arq-Pro Firmware Update</title>"
+        "<style>"
+        "*{box-sizing:border-box}"
+        "body{margin:0;background:#08090c;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:18px;}"
+        ".card{max-width:420px;margin:0 auto;background:#12141a;border:1px solid #262933;border-radius:18px;padding:22px;}"
+        "h1{margin:0 0 6px;font-size:21px;letter-spacing:.5px;} .red{color:#ff141e;}"
+        ".desc{margin:0 0 14px;color:#cbd5e1;font-size:13.5px;line-height:1.45;}"
+        ".meta{background:#0c0e13;border:1px solid #20242e;border-radius:12px;padding:12px 14px;margin:0 0 18px;display:flex;justify-content:space-between;align-items:center;font-size:13px;}"
+        ".meta span{color:#9ca3af;} .meta b{color:#fff;font-size:14px;}"
+        ".drop{display:block;border:1.5px dashed #323846;border-radius:14px;padding:22px 14px;text-align:center;background:#0c0e13;cursor:pointer;margin-bottom:14px;}"
+        ".drop.ready{border-color:#ff141e;background:#1d0f13;}"
+        ".drop-ico{font-size:28px;margin-bottom:6px;color:#ff141e;}"
+        ".drop-txt{font-size:14px;color:#e5e7eb;font-weight:600;word-break:break-all;}"
+        ".drop-sub{font-size:12px;color:#9ca3af;margin-top:4px;}"
+        "input[type=file]{display:none;}"
+        ".btn{width:100%;padding:14px;border-radius:12px;font-size:15px;font-weight:600;cursor:pointer;border:none;}"
+        ".btn-red{background:#ff141e;color:#fff;} .btn-red:disabled{background:#3a181c;color:#888;cursor:not-allowed;}"
+        ".btn-ghost{background:#181b22;color:#e5e7eb;border:1px solid #2e3342;margin-top:10px;}"
+        ".bar-wrap{width:100%;height:12px;background:#1a1e28;border-radius:99px;overflow:hidden;margin:16px 0 10px;}"
+        ".bar{height:100%;width:0%;background:#ff141e;transition:width .15s linear;}"
+        ".pct{font-size:34px;font-weight:700;text-align:center;color:#fff;margin:8px 0 4px;}"
+        ".warn{font-size:12.5px;color:#ffa726;text-align:center;margin:0 0 6px;}"
+        ".status-box{text-align:center;padding:12px 6px;}"
+        ".ok-ico{font-size:42px;color:#00e676;margin-bottom:8px;}"
+        ".err-box{background:#241013;border:1px solid #ff141e;border-radius:14px;padding:14px;text-align:center;margin-bottom:12px;}"
+        ".err-title{font-size:15px;font-weight:700;color:#ff4d55;margin:0 0 5px;}"
+        ".err-msg{font-size:13px;color:#e5e7eb;margin:0;}"
+        ".hide{display:none!important;}"
+        "</style></head><body><div class='card'>"
+        "<h1>Arq-<span class='red'>Pro</span> Firmware Update</h1>"
+        "<p class='desc'>Upload a signed <b>.bin</b> firmware image to update your controller over Wi-Fi.</p>"
+        "<div class='meta'><span>Current Version</span><b>v"
+    ));
+    server_.sendContent(APP_VERSION);
+    server_.sendContent_P(PSTR(
+        "</b></div>"
+        "<div id='pickView'>"
+        "<label class='drop' id='dropZone' for='fwFile'>"
+        "<div class='drop-ico'>&#8679;</div>"
+        "<div class='drop-txt' id='fileName'>Tap to choose firmware (.bin)</div>"
+        "<div class='drop-sub' id='fileMeta'>Firmware</div>"
+        "</label>"
+        "<input id='fwFile' type='file' accept='.bin,application/octet-stream' onchange='onPick(this)'>"
+        "<button id='upBtn' class='btn btn-red' type='button' disabled onclick='startUpload()'>Install Firmware</button>"
+        "</div>"
+        "<div id='progView' class='hide status-box'>"
+        "<div class='pct' id='pctTxt'>0%</div>"
+        "<div class='bar-wrap'><div class='bar' id='barFill'></div></div>"
+        "<p class='warn'>Do not power off your Arq-Pro while updating.</p>"
+        "</div>"
+        "<div id='okView' class='hide status-box'>"
+        "<div class='ok-ico'>&#10004;</div>"
+        "<div style='font-size:18px;font-weight:700;color:#00e676;margin-bottom:6px'>Update Complete!</div>"
+        "<p class='desc' style='margin:0'>Arq-Pro is rebooting into the new firmware. You can close this window.</p>"
+        "</div>"
+        "<div id='errView' class='hide'>"
+        "<div class='err-box'>"
+        "<div class='err-title'>Update Failed</div>"
+        "<p class='err-msg' id='errMsg'>Could not flash firmware.</p>"
+        "</div>"
+        "<button class='btn btn-ghost' type='button' onclick='resetUi()'>Try Another File</button>"
+        "</div>"
+        "</div><script>"
+        "let picked=null;"
+        "function show(id){['pickView','progView','okView','errView'].forEach(v=>document.getElementById(v).classList.toggle('hide',v!==id));}"
+        "function onPick(inp){"
+        "  picked=inp.files&&inp.files[0]?inp.files[0]:null;"
+        "  const dz=document.getElementById('dropZone');"
+        "  if(!picked){dz.classList.remove('ready');document.getElementById('upBtn').disabled=true;return;}"
+        "  dz.classList.add('ready');"
+        "  document.getElementById('fileName').textContent=picked.name;"
+        "  document.getElementById('fileMeta').textContent=(picked.size/1024).toFixed(1)+' KB';"
+        "  document.getElementById('upBtn').disabled=false;"
+        "}"
+        "function resetUi(){picked=null;document.getElementById('fwFile').value='';"
+        "  document.getElementById('dropZone').classList.remove('ready');"
+        "  document.getElementById('fileName').textContent='Tap to choose firmware (.bin)';"
+        "  document.getElementById('fileMeta').textContent='Firmware';"
+        "  document.getElementById('upBtn').disabled=true;show('pickView');}"
+        "function showErr(m){document.getElementById('errMsg').textContent=m||'Flash failed.';show('errView');}"
+        "function startUpload(){"
+        "  if(!picked)return;"
+        "  if(!picked.name.toLowerCase().endsWith('.bin')){showErr('Please select a .bin firmware file.');return;}"
+        "  document.getElementById('pctTxt').textContent='0%';"
+        "  document.getElementById('barFill').style.width='0%';"
+        "  show('progView');"
+        "  const fd=new FormData(); fd.append('firmware',picked,picked.name);"
+        "  const xhr=new XMLHttpRequest();"
+        "  xhr.open('POST','/update?size='+picked.size,true);"
+        "  xhr.upload.onprogress=e=>{"
+        "    if(e.lengthComputable&&e.total>0){"
+        "      const p=Math.min(99,Math.round(e.loaded*100/e.total));"
+        "      document.getElementById('pctTxt').textContent=p+'%';"
+        "      document.getElementById('barFill').style.width=p+'%';"
+        "    }"
+        "  };"
+        "  xhr.onload=()=>{"
+        "    try{const d=JSON.parse(xhr.responseText);"
+        "      if(xhr.status===200&&d.ok){document.getElementById('pctTxt').textContent='100%';document.getElementById('barFill').style.width='100%';show('okView');return;}"
+        "      showErr(d.error||'Invalid firmware image.');"
+        "    }catch(_){showErr(xhr.status===200?'Update Complete':'Upload failed (HTTP '+xhr.status+')');}"
+        "  };"
+        "  xhr.onerror=()=>showErr('Connection lost during upload.');"
+        "  xhr.send(fd);"
+        "}"
+        "</script></body></html>"
+    ));
+    server_.sendContent("");
+}
+
+void WifiSetupPortal::handleUpdateUpload() {
+    HTTPUpload& upload = server_.upload();
+    const uint32_t now = millis();
+
+    auto notify = [this](bool force, uint32_t nowMs) {
+        if (!otaProgressCb_) return;
+        if (force || otaStatus_.percent != otaLastNotifiedPct_ ||
+            static_cast<uint32_t>(nowMs - otaLastNotifyMs_) >= 100) {
+            otaLastNotifiedPct_ = otaStatus_.percent;
+            otaLastNotifyMs_ = nowMs;
+            otaProgressCb_(otaStatus_);
+        }
+    };
+
+    if (upload.status == UPLOAD_FILE_START) {
+        otaStatus_ = OtaStatus{};
+        otaStatus_.state = OtaUiState::Uploading;
+        otaStatus_.total = static_cast<uint32_t>(std::max<long>(0L, server_.arg("size").toInt()));
+        otaAborted_ = false;
+        otaFirstChunkChecked_ = false;
+        otaLastNotifiedPct_ = 255;
+        otaLastNotifyMs_ = now;
+        otaSuccessAtMs_ = 0;
+
+        const String fname = upload.filename;
+        bool endsWithBin = false;
+        if (fname.length() >= 4) {
+            String ext = fname.substring(fname.length() - 4);
+            ext.toLowerCase();
+            endsWithBin = (ext == ".bin");
+        }
+        if (!endsWithBin) {
+            otaAborted_ = true;
+            otaStatus_.state = OtaUiState::Failed;
+            otaStatus_.error = "Select a .bin file";
+            NetLog::logf("OTA", "Rejected non-.bin upload: '%s'", fname.c_str());
+            notify(true, now);
+            return;
+        }
+
+        const size_t expected = (otaStatus_.total > 0) ? otaStatus_.total : UPDATE_SIZE_UNKNOWN;
+        if (!Update.begin(expected, U_FLASH)) {
+            otaAborted_ = true;
+            otaStatus_.state = OtaUiState::Failed;
+            otaStatus_.error = "Insufficient flash";
+            NetLog::logf("OTA", "Update.begin failed: %s", Update.errorString());
+            notify(true, now);
+            return;
+        }
+        NetLog::logf("OTA", "Receiving '%s' (%u B)", fname.c_str(), static_cast<unsigned>(otaStatus_.total));
+        notify(true, now);
+    } else if (upload.status == UPLOAD_FILE_WRITE) {
+        if (otaAborted_) return;
+
+        if (!otaFirstChunkChecked_ && upload.currentSize > 0) {
+            otaFirstChunkChecked_ = true;
+            // ESP32 app image header always begins with magic byte 0xE9
+            if (upload.buf[0] != 0xE9) {
+                Update.abort();
+                otaAborted_ = true;
+                otaStatus_.state = OtaUiState::Failed;
+                otaStatus_.error = "Not a valid Firmware.";
+                NetLog::logf("OTA", "Rejected bad image magic: 0x%02X", upload.buf[0]);
+                notify(true, now);
+                return;
+            }
+        }
+
+        const size_t written = Update.write(upload.buf, upload.currentSize);
+        if (written != upload.currentSize) {
+            Update.abort();
+            otaAborted_ = true;
+            otaStatus_.state = OtaUiState::Failed;
+            otaStatus_.error = "Flash write failed";
+            NetLog::logf("OTA", "Update.write failed: %s", Update.errorString());
+            notify(true, now);
+            return;
+        }
+
+        otaStatus_.written += static_cast<uint32_t>(written);
+        if (otaStatus_.total > 0) {
+            const uint32_t pct = (static_cast<uint64_t>(otaStatus_.written) * 100ULL) / otaStatus_.total;
+            otaStatus_.percent = static_cast<uint8_t>(std::min<uint32_t>(99, pct));
+        } else {
+            // Unknown total size fallback: ramp smoothly toward 95%
+            otaStatus_.percent = static_cast<uint8_t>(std::min<uint32_t>(95, otaStatus_.written / 20480u));
+        }
+        notify(false, now);
+    } else if (upload.status == UPLOAD_FILE_END) {
+        if (!otaAborted_) {
+            if (otaStatus_.written == 0) {
+                Update.abort();
+                otaStatus_.state = OtaUiState::Failed;
+                otaStatus_.error = "Empty firmware file";
+            } else if (Update.end(true)) {
+                otaStatus_.state = OtaUiState::Success;
+                otaStatus_.percent = 100;
+                otaSuccessAtMs_ = now;
+                NetLog::logf("OTA", "Update complete (%u B) — rebooting",
+                             static_cast<unsigned>(otaStatus_.written));
+                NetLog::flushNow();
+            } else {
+                otaStatus_.state = OtaUiState::Failed;
+                otaStatus_.error = "Verification failed";
+                NetLog::logf("OTA", "Update.end failed: %s", Update.errorString());
+            }
+            notify(true, now);
+        }
+    } else if (upload.status == UPLOAD_FILE_ABORTED) {
+        if (!otaAborted_) {
+            Update.abort();
+            otaAborted_ = true;
+            otaStatus_.state = OtaUiState::Failed;
+            otaStatus_.error = "Upload interrupted";
+            NetLog::logLine("OTA", "Upload aborted by client");
+            notify(true, now);
+        }
+    }
+}
+
+void WifiSetupPortal::handleUpdateComplete() {
+    addSecurityHeaders(server_);
+    if (otaStatus_.state == OtaUiState::Success) {
+        server_.send(200, "application/json", "{\"ok\":true}");
+    } else {
+        const String err = otaStatus_.error.empty() ? "Flash failed" : jsonEscape(otaStatus_.error);
+        server_.send(400, "application/json", "{\"ok\":false,\"error\":\"" + err + "\"}");
+    }
 }
 
 void WifiSetupPortal::handleLogsPage() {

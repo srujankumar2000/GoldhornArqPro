@@ -12,10 +12,15 @@
 #define LV_COLOR_MIX_ROUND_OFS 128
 #define LV_COLOR_CHROMA_KEY lv_color_hex(0x00ff00)
 
-/* Memory settings: sized to 80 KB internal DRAM (plenty of headroom for Player + Settings + BT + QR) */
-#define LV_MEM_CUSTOM 0
-#define LV_MEM_SIZE (80U * 1024U)
-#define LV_MEM_ADR 0
+/* Memory settings: place LVGL widget heap in 8MB OPI PSRAM so internal DRAM stays >100KB free for Wi-Fi/SoftAP/BLE/OTA
+ * (LVGL's 2x QSPI draw buffers remain in internal DMA SRAM in arq_ui.cpp for full 80 MHz DMA speed) */
+#define LV_MEM_CUSTOM 1
+#if LV_MEM_CUSTOM
+    #define LV_MEM_CUSTOM_INCLUDE <esp32-hal-psram.h>
+    #define LV_MEM_CUSTOM_ALLOC   ps_malloc
+    #define LV_MEM_CUSTOM_FREE    free
+    #define LV_MEM_CUSTOM_REALLOC ps_realloc
+#endif
 #define LV_MEM_BUF_MAX_NUM 16
 
 /* Refresh & Tick (60 FPS smooth automotive animations) */

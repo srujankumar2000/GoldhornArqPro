@@ -152,8 +152,8 @@ bool BootRlePlayer::update(uint32_t nowMs, bool dspReady) {
 
     if (inSplash_) {
         static constexpr uint32_t kFadeInMs  = 500;
-        static constexpr uint32_t kHoldEndMs = 1700;
-        static constexpr uint32_t kTotalMs   = 2200;
+        static constexpr uint32_t kHoldEndMs = 2700;
+        static constexpr uint32_t kTotalMs   = 3200;
 
         const uint32_t elapsed = static_cast<uint32_t>(nowMs - splashStartMs_);
         if (elapsed >= kTotalMs) {

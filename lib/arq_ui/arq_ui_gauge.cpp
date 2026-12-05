@@ -77,7 +77,24 @@ void ArqUi::buildGaugeLayer() {
     lv_obj_align(gaugeTitleImg_, LV_ALIGN_TOP_MID, 0, 93);
 
     gaugeSubImg_ = createAlphaImg(gaugeLayer_, &arq_txt_volume_sub, 0xAEB6C4);
-    lv_obj_align(gaugeSubImg_, LV_ALIGN_TOP_MID, 0, 120);
+    lv_obj_align(gaugeSubImg_, LV_ALIGN_TOP_MID, 0, 123);
+    lv_obj_update_layout(gaugeSubImg_);
+
+    divLeft_ = lv_obj_create(gaugeLayer_);
+    lv_obj_remove_style_all(divLeft_);
+    lv_obj_set_size(divLeft_, 34, 4);
+    lv_obj_set_style_radius(divLeft_, 2, 0);
+    lv_obj_set_style_bg_color(divLeft_, lv_color_hex(kColRaceRed), 0);
+    lv_obj_set_style_bg_opa(divLeft_, LV_OPA_COVER, 0);
+    lv_obj_align_to(divLeft_, gaugeSubImg_, LV_ALIGN_OUT_LEFT_MID, -12, 0);
+
+    divRight_ = lv_obj_create(gaugeLayer_);
+    lv_obj_remove_style_all(divRight_);
+    lv_obj_set_size(divRight_, 34, 4);
+    lv_obj_set_style_radius(divRight_, 2, 0);
+    lv_obj_set_style_bg_color(divRight_, lv_color_hex(kColRaceRed), 0);
+    lv_obj_set_style_bg_opa(divRight_, LV_OPA_COVER, 0);
+    lv_obj_align_to(divRight_, gaugeSubImg_, LV_ALIGN_OUT_RIGHT_MID, 12, 0);
 
     // 3. Giant 110px Eurostile Black Italic Readout wrapped in a 2-stage clipping container:
     //    - Inner valueClip_ [52..335, 158..243] (284x86) clips lv_label's font_h/4 ext_draw_size;
@@ -274,6 +291,8 @@ void ArqUi::updateGauge(const ControllerState& ctrl) {
         // Snap accent color immediately on frame 1 so the arc sweep glides at 60fps (no 122K px per-frame color morph)
         const lv_color_t accent = lv_color_hex(isSub ? kColSubCyan : kColRaceRed);
         lv_obj_set_style_arc_color(arc_, accent, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(divLeft_, accent, 0);
+        lv_obj_set_style_bg_color(divRight_, accent, 0);
 
         lv_img_set_src(gaugeTitleImg_, isSub ? &arq_txt_subwoofer : &arq_txt_master);
         lv_obj_align(gaugeTitleImg_, LV_ALIGN_TOP_MID, 0, 93);
@@ -296,6 +315,8 @@ void ArqUi::updateGauge(const ControllerState& ctrl) {
 
     if (displayKey != lastDisplayedVal_) {
         lastDisplayedVal_ = displayKey;
+        // Compensate italic right overhang (+13px past adv_w) when displaying plain numbers without '%'
+        lv_obj_align(valueLabel_, LV_ALIGN_CENTER, showPercent ? 0 : -8, 0);
         lv_label_set_text(valueLabel_, valBuf);
     }
 }

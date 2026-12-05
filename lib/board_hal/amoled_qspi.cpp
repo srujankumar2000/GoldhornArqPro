@@ -226,15 +226,15 @@ void AmoledQspiDisplay::draw16bitRGBBitmap(int16_t x, int16_t y, const uint16_t*
     bool firstChunk = true;
 
     while (sent < totalPixels) {
-        const size_t n = std::min(chunkPixels_, totalPixels - sent);
-        copySwapRgb565(dmaBuf_[slot], pixels + sent, n);
-
-        // If 2 buffers are already queued, wait for the oldest before reusing its slot
+        // Wait for the oldest in-flight DMA chunk BEFORE reusing its buffer slot
         if (inFlight >= 2) {
             spi_transaction_t* done = nullptr;
-            spi_device_get_trans_result(spi_, &done, portMAX_DELAY);
+            spi_device_get_trans_result(spi_, &done, pdMS_TO_TICKS(100));
             --inFlight;
         }
+
+        const size_t n = std::min(chunkPixels_, totalPixels - sent);
+        copySwapRgb565(dmaBuf_[slot], pixels + sent, n);
 
         spi_transaction_t& t = trans[slot];
         memset(&t, 0, sizeof(t));
@@ -244,8 +244,9 @@ void AmoledQspiDisplay::draw16bitRGBBitmap(int16_t x, int16_t y, const uint16_t*
         t.length = n * 16;  // bits
         t.tx_buffer = dmaBuf_[slot];
 
-        spi_device_queue_trans(spi_, &t, portMAX_DELAY);
-        ++inFlight;
+        if (spi_device_queue_trans(spi_, &t, pdMS_TO_TICKS(100)) == ESP_OK) {
+            ++inFlight;
+        }
         firstChunk = false;
         sent += n;
         slot ^= 1;
@@ -253,7 +254,7 @@ void AmoledQspiDisplay::draw16bitRGBBitmap(int16_t x, int16_t y, const uint16_t*
 
     while (inFlight > 0) {
         spi_transaction_t* done = nullptr;
-        spi_device_get_trans_result(spi_, &done, portMAX_DELAY);
+        spi_device_get_trans_result(spi_, &done, pdMS_TO_TICKS(100));
         --inFlight;
     }
 }

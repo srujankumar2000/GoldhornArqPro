@@ -143,6 +143,7 @@ bool ArqUi::begin(AmoledQspiDisplay* display) {
     buildBluetoothMenuLayer();
     buildAboutLayer();
     buildWifiSetupLayer();
+    buildFirmwareUpdateLayer();
     buildOverlays();
     lv_obj_move_background(outerBezelRing_);
 
@@ -188,16 +189,18 @@ lv_obj_t* ArqUi::layerForScreen(ScreenId scr) const {
         case ScreenId::Settings:      return settingsLayer_;
         case ScreenId::WifiMenu:      return wifiMenuLayer_;
         case ScreenId::BluetoothMenu: return btMenuLayer_;
-        case ScreenId::About:         return aboutLayer_;
+        case ScreenId::About:          return aboutLayer_;
+        case ScreenId::FirmwareUpdate: return fwUpdateLayer_;
         case ScreenId::WifiSetup:
-        default:                      return wifiSetupLayer_;
+        default:                       return wifiSetupLayer_;
     }
 }
 
 void ArqUi::cancelAllLayerAnims(lv_obj_t* keepVisibleA, lv_obj_t* keepVisibleB) {
-    lv_obj_t* allLayers[8] = {
+    lv_obj_t* allLayers[9] = {
         gaugeLayer_, playerLayer_, presetsLayer_, settingsLayer_,
-        wifiMenuLayer_, btMenuLayer_, aboutLayer_, wifiSetupLayer_
+        wifiMenuLayer_, btMenuLayer_, aboutLayer_, wifiSetupLayer_,
+        fwUpdateLayer_
     };
     for (lv_obj_t* l : allLayers) {
         if (!l) continue;
@@ -478,6 +481,7 @@ void ArqUi::sync(const ControllerState& ctrl, const NetStatusView& net) {
         lastWifiMenuHash_ = 0;
         lastBtMenuHash_ = 0;
         lastWifiPortalClients_ = -1;
+        lastFwUpdateHash_ = 0;
 
         if (!animate) {
             resetGaugeTextAnims();
@@ -500,7 +504,7 @@ void ArqUi::sync(const ControllerState& ctrl, const NetStatusView& net) {
             } else if (scr == ScreenId::Settings) {
                 if (prev == ScreenId::Presets || prev == ScreenId::WifiMenu ||
                     prev == ScreenId::BluetoothMenu || prev == ScreenId::About ||
-                    prev == ScreenId::WifiSetup) {
+                    prev == ScreenId::WifiSetup || prev == ScreenId::FirmwareUpdate) {
                     pendingDx = -LCD_WIDTH;
                     pendingDurMs = 210;
                 } else {
@@ -512,7 +516,7 @@ void ArqUi::sync(const ControllerState& ctrl, const NetStatusView& net) {
                 pendingDurMs = 210;
             } else if (scr == ScreenId::Presets || scr == ScreenId::WifiMenu ||
                        scr == ScreenId::BluetoothMenu || scr == ScreenId::About ||
-                       scr == ScreenId::WifiSetup) {
+                       scr == ScreenId::WifiSetup || scr == ScreenId::FirmwareUpdate) {
                 pendingDx = LCD_WIDTH;
                 pendingDurMs = 210;
             }
@@ -545,8 +549,9 @@ void ArqUi::sync(const ControllerState& ctrl, const NetStatusView& net) {
         case ScreenId::Settings:      updateSettings(ctrl, net); break;
         case ScreenId::WifiMenu:      updateWifiMenu(ctrl, net); break;
         case ScreenId::BluetoothMenu: updateBluetoothMenu(ctrl, net); break;
-        case ScreenId::About:         updateAbout(ctrl, net); break;
-        case ScreenId::WifiSetup:     updateWifiSetup(net); break;
+        case ScreenId::About:          updateAbout(ctrl, net); break;
+        case ScreenId::WifiSetup:      updateWifiSetup(net); break;
+        case ScreenId::FirmwareUpdate: updateFirmwareUpdate(net); break;
     }
 
     // Update global overlays (e.g. hide presetHaloArc_) BEFORE capturing slide-in snapshot

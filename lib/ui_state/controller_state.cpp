@@ -154,7 +154,7 @@ void ControllerState::beginBootConnectionWait(uint32_t nowMs) {
 PendingActions ControllerState::updateLinkStatus(bool isReady, bool hasCredentials, bool authFailed,
                                                  bool bootIntroComplete, uint32_t nowMs) {
     PendingActions act{};
-    if (!connectionGating_ || screen_ == ScreenId::WifiSetup) {
+    if (!connectionGating_ || screen_ == ScreenId::WifiSetup || screen_ == ScreenId::FirmwareUpdate) {
         return act;
     }
 
@@ -241,10 +241,12 @@ PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
                 muted_ = false;
                 masterVolume_ = clampInt(preMuteVolume_, 1, kMasterStepMax);
             }
-            const int nextVol = clampInt(masterVolume_ + static_cast<int>(detents), 1, kMasterStepMax);
+            const int nextVol = clampInt(masterVolume_ + static_cast<int>(detents), 0, kMasterStepMax);
             if (nextVol != masterVolume_ || !masterDirty_) {
                 masterVolume_ = nextVol;
-                preMuteVolume_ = masterVolume_;
+                if (masterVolume_ > 0) {
+                    preMuteVolume_ = masterVolume_;
+                }
                 if (!masterDirty_) {
                     masterDirty_ = true;
                     masterDirtySinceMs_ = nowMs;
@@ -311,6 +313,7 @@ PendingActions ControllerState::onRotaryDelta(int32_t detents, uint32_t nowMs) {
             break;
 
         case ScreenId::WifiSetup:
+        case ScreenId::FirmwareUpdate:
             break;
     }
 
@@ -402,6 +405,10 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
                 focusedAboutIdx_ = 0;  // Default focus on Back (rotary +1 = More -> Device Info)
                 aboutDetailsOpen_ = false;
                 screen_ = ScreenId::About;
+            } else if (item == SettingsItem::UpdateFirmware) {
+                otaInProgress_ = false;
+                screen_ = ScreenId::FirmwareUpdate;
+                act.enterFirmwareUpdate = true;
             } else if (item == SettingsItem::Back) {
                 screen_ = defaultIdleScreen();
             } else if (item == SettingsItem::Reboot) {
@@ -594,6 +601,22 @@ PendingActions ControllerState::onShortPress(uint32_t nowMs) {
                 wifiSetupFromSettings_ = false;
             }
             break;
+
+        case ScreenId::FirmwareUpdate:
+            if (otaInProgress_) {
+                act.playModeBeep = false;
+                break;
+            }
+            act.exitFirmwareUpdate = true;
+            focusedSettingsIdx_ = static_cast<int>(SettingsItem::UpdateFirmware);
+            screen_ = ScreenId::Settings;
+            if (connectionGating_) {
+                linkPhase_ = LinkPhase::Reconnecting;
+                awaitingInitialConnect_ = !everConnected_;
+                disconnectPending_ = false;
+                connectWaitStartMs_ = nowMs;
+            }
+            break;
     }
 
     return act;
@@ -613,6 +636,23 @@ PendingActions ControllerState::onLongPress(uint32_t nowMs) {
         wifiSetupFromSettings_ = false;
         screen_ = ScreenId::WifiSetup;
         act.enterWifiSetup = true;
+        return act;
+    }
+
+    if (screen_ == ScreenId::FirmwareUpdate) {
+        if (otaInProgress_) {
+            act.playModeBeep = false;
+            return act;
+        }
+        act.exitFirmwareUpdate = true;
+        focusedSettingsIdx_ = static_cast<int>(SettingsItem::UpdateFirmware);
+        screen_ = ScreenId::Settings;
+        if (connectionGating_) {
+            linkPhase_ = LinkPhase::Reconnecting;
+            awaitingInitialConnect_ = !everConnected_;
+            disconnectPending_ = false;
+            connectWaitStartMs_ = nowMs;
+        }
         return act;
     }
 
@@ -825,18 +865,39 @@ PendingActions ControllerState::tick(uint32_t nowMs) {
     }
 
     // 3. Auto-return to Home (Master Volume) or Player (if Return To == Player && BLE connected)
+    //    - Quick screens (SubVolume, Player, Presets): user's configured autoReturnSec (5s / 10s)
+    //    - Settings & sub-screens (Settings, Wi-Fi, Bluetooth, About): fixed 15s idle auto-return
     const ScreenId returnTarget = defaultIdleScreen();
-    const bool isAutoReturnable = (screen_ == ScreenId::MasterVolume ||
-                                   screen_ == ScreenId::SubVolume ||
-                                   screen_ == ScreenId::Player ||
-                                   (screen_ == ScreenId::Presets && !isPresetSwitching()));
-    if (!locked && settings_.autoReturnSec > 0 && isAutoReturnable && screen_ != returnTarget &&
-        elapsedSince(nowMs, lastActivityMs_, static_cast<uint32_t>(settings_.autoReturnSec) * 1000u)) {
-        screen_ = returnTarget;
+    const bool isQuickAutoReturn = (screen_ == ScreenId::MasterVolume ||
+                                    screen_ == ScreenId::SubVolume ||
+                                    screen_ == ScreenId::Player ||
+                                    (screen_ == ScreenId::Presets && !isPresetSwitching()));
+    const bool isSettingsSubAutoReturn = (screen_ == ScreenId::Settings ||
+                                          screen_ == ScreenId::WifiMenu ||
+                                          screen_ == ScreenId::BluetoothMenu ||
+                                          screen_ == ScreenId::About);
+    if (!locked && screen_ != returnTarget) {
+        const bool quickExpired = isQuickAutoReturn && settings_.autoReturnSec > 0 &&
+            elapsedSince(nowMs, lastActivityMs_, static_cast<uint32_t>(settings_.autoReturnSec) * 1000u);
+        const bool settingsExpired = isSettingsSubAutoReturn &&
+            elapsedSince(nowMs, lastActivityMs_, 15000u);
+        if (quickExpired || settingsExpired) {
+            factoryResetPopupOpen_ = false;
+            wifiForgetPopupOpen_ = false;
+            btPopupOpen_ = false;
+            aboutDetailsOpen_ = false;
+            screen_ = returnTarget;
+            if (settingsExpired) {
+                // Start fresh auto-dim countdown on the home screen after returning from Settings
+                lastActivityMs_ = nowMs;
+            }
+        }
     }
 
-    // 4. Night-driving idle auto-dim (never dim during Boot wait or QR Setup!)
+    // 4. Night-driving idle auto-dim (never dim during Boot wait, QR Setup, OTA Update, or while browsing Settings)
     if (screen_ != ScreenId::WifiSetup &&
+        screen_ != ScreenId::FirmwareUpdate &&
+        !isSettingsSubAutoReturn &&
         (!connectionGating_ || linkPhase_ != LinkPhase::BootWaiting) &&
         settings_.autoDimSec > 0 && !dimmed_ &&
         elapsedSince(nowMs, lastActivityMs_, static_cast<uint32_t>(settings_.autoDimSec) * 1000u)) {
@@ -978,6 +1039,7 @@ void ControllerState::cycleSettingItem(SettingsItem item, int dir, PendingAction
         case SettingsItem::WifiMenu:
         case SettingsItem::BluetoothMenu:
         case SettingsItem::About:
+        case SettingsItem::UpdateFirmware:
         case SettingsItem::Reboot:
         case SettingsItem::FactoryReset:
         case SettingsItem::Back:

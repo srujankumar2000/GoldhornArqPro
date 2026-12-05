@@ -32,7 +32,7 @@ void ArqUi::buildAboutLayer() {
     lv_obj_set_style_text_font(verLbl, &lv_font_montserrat_22, 0);
     lv_obj_set_style_text_color(verLbl, lv_color_hex(kColWhite), 0);
     lv_label_set_text(verLbl, APP_VERSION);
-    lv_obj_align(verLbl, LV_ALIGN_TOP_MID, 0, 122);
+    lv_obj_align(verLbl, LV_ALIGN_TOP_MID, 0, 114);
 
     lv_obj_t* rule = lv_obj_create(aboutLayer_);
     lv_obj_remove_style_all(rule);
@@ -40,7 +40,7 @@ void ArqUi::buildAboutLayer() {
     lv_obj_set_style_radius(rule, 2, 0);
     lv_obj_set_style_bg_color(rule, lv_color_hex(kColRaceRed), 0);
     lv_obj_set_style_bg_opa(rule, LV_OPA_COVER, 0);
-    lv_obj_align(rule, LV_ALIGN_TOP_MID, 0, 154);
+    lv_obj_align(rule, LV_ALIGN_TOP_MID, 0, 150);
 
     // 4. AUDIO TUNERZ + waveform graphic
     lv_obj_t* atLogo = lv_img_create(aboutLayer_);
@@ -59,8 +59,8 @@ void ArqUi::buildAboutLayer() {
     lv_obj_clear_flag(navRow, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align(navRow, LV_ALIGN_TOP_MID, 0, 264);
 
-    aboutBackBtn_ = createCircleNavBtn(navRow, LV_SYMBOL_LEFT, "Back", &aboutBackLabel_);
-    aboutMoreBtn_ = createCircleNavBtn(navRow, "", "More", &aboutMoreLabel_);
+    aboutBackBtn_ = createCircleNavBtn(navRow, LV_SYMBOL_LEFT, "BACK", &aboutBackLabel_);
+    aboutMoreBtn_ = createCircleNavBtn(navRow, "", "MORE", &aboutMoreLabel_);
     // Three crisp horizontal "..." dots inside the More circle
     for (int d = -1; d <= 1; ++d) {
         lv_obj_t* dot = lv_obj_create(aboutMoreBtn_);
@@ -129,7 +129,7 @@ void ArqUi::buildAboutLayer() {
     aboutMacValLabel_ = addRow(104, "MAC ADDRESS", "--:--:--:--:--:--");
 
     lv_obj_t* detBackLbl = nullptr;
-    lv_obj_t* detBackBtn = createCircleNavBtn(aboutDetailsModal_, LV_SYMBOL_LEFT, "Back", &detBackLbl);
+    lv_obj_t* detBackBtn = createCircleNavBtn(aboutDetailsModal_, LV_SYMBOL_LEFT, "BACK", &detBackLbl);
     styleNavPill(detBackBtn, detBackLbl, true);
     lv_obj_align(detBackBtn, LV_ALIGN_TOP_MID, 0, 276);
 }

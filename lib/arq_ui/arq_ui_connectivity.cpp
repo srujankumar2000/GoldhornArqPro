@@ -8,6 +8,7 @@
 LV_IMG_DECLARE(arq_img_stripes);
 LV_IMG_DECLARE(arq_txt_wifi);
 LV_IMG_DECLARE(arq_txt_bluetooth);
+LV_FONT_DECLARE(arq_font_sport_112);
 
 namespace goldhorn {
 
@@ -102,8 +103,8 @@ void ArqUi::buildWifiMenuLayer() {
     lv_obj_clear_flag(wifiNavRow, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align(wifiNavRow, LV_ALIGN_TOP_MID, 0, 278);
 
-    wifiBackBtn_ = createCircleNavBtn(wifiNavRow, LV_SYMBOL_LEFT, "Back", &wifiBackLabel_);
-    wifiHomeBtn_ = createCircleNavBtn(wifiNavRow, LV_SYMBOL_HOME, "Home", &wifiHomeLabel_);
+    wifiBackBtn_ = createCircleNavBtn(wifiNavRow, LV_SYMBOL_LEFT, "BACK", &wifiBackLabel_);
+    wifiHomeBtn_ = createCircleNavBtn(wifiNavRow, LV_SYMBOL_HOME, "HOME", &wifiHomeLabel_);
 
     // Full-screen confirmation modal for Forget Network
     wifiForgetPopup_ = lv_obj_create(wifiMenuLayer_);
@@ -448,8 +449,8 @@ void ArqUi::buildBluetoothMenuLayer() {
     lv_obj_set_style_pad_column(btNavRow_, 20, 0);
     lv_obj_clear_flag(btNavRow_, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
-    btBackRow_ = createCircleNavBtn(btNavRow_, LV_SYMBOL_LEFT, "Back", &btBackLabel_);
-    btHomeRow_ = createCircleNavBtn(btNavRow_, LV_SYMBOL_HOME, "Home", &btHomeLabel_);
+    btBackRow_ = createCircleNavBtn(btNavRow_, LV_SYMBOL_LEFT, "BACK", &btBackLabel_);
+    btHomeRow_ = createCircleNavBtn(btNavRow_, LV_SYMBOL_HOME, "HOME", &btHomeLabel_);
 
     styleNavPill(btBackRow_, btBackLabel_, false);
     styleNavPill(btHomeRow_, btHomeLabel_, false);
@@ -688,6 +689,313 @@ void ArqUi::updateWifiSetup(const NetStatusView& net) {
             lv_obj_set_style_text_color(wifiSetupStatusLabel_, lv_color_hex(kColWhite), 0);
             lv_label_set_text(wifiSetupStatusLabel_, LV_SYMBOL_WIFI "  Arq-Pro-Setup");
         }
+    }
+}
+
+void ArqUi::buildFirmwareUpdateLayer() {
+    fwUpdateLayer_ = lv_obj_create(scr_);
+    styleTransparentLayer(fwUpdateLayer_);
+    lv_obj_add_flag(fwUpdateLayer_, LV_OBJ_FLAG_HIDDEN);
+
+    // Group 1: QR Captive Portal onboarding (visible when otaState == 0)
+    fwQrGroup_ = lv_obj_create(fwUpdateLayer_);
+    styleTransparentLayer(fwQrGroup_);
+
+    lv_obj_t* stripes = createAlphaImg(fwQrGroup_, &arq_img_stripes, kColRaceRed);
+    lv_obj_align(stripes, LV_ALIGN_TOP_MID, 0, 20);
+
+    lv_obj_t* hdr = lv_label_create(fwQrGroup_);
+    lv_obj_set_style_text_font(hdr, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(hdr, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_text_letter_space(hdr, 2, 0);
+    lv_label_set_text(hdr, "UPDATE");
+    lv_obj_align(hdr, LV_ALIGN_TOP_MID, 0, 42);
+
+    lv_obj_t* qrCard = lv_obj_create(fwQrGroup_);
+    lv_obj_remove_style_all(qrCard);
+    lv_obj_set_size(qrCard, 196, 196);
+    lv_obj_set_style_radius(qrCard, 16, 0);
+    lv_obj_set_style_bg_color(qrCard, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_bg_opa(qrCard, LV_OPA_COVER, 0);
+    lv_obj_align(qrCard, LV_ALIGN_CENTER, 0, -6);
+
+    fwQrWidget_ = lv_qrcode_create(qrCard, 176, lv_color_hex(kColBlack), lv_color_hex(kColWhite));
+    lv_obj_center(fwQrWidget_);
+
+    fwQrStatusLabel_ = lv_label_create(fwQrGroup_);
+    lv_obj_set_style_text_font(fwQrStatusLabel_, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(fwQrStatusLabel_, lv_color_hex(kColWhite), 0);
+    lv_label_set_text(fwQrStatusLabel_, LV_SYMBOL_WIFI "  Arq-Pro-Setup");
+    lv_obj_align(fwQrStatusLabel_, LV_ALIGN_BOTTOM_MID, 0, -58);
+
+    lv_obj_t* exitLbl = lv_label_create(fwQrGroup_);
+    lv_obj_set_style_text_font(exitLbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(exitLbl, lv_color_hex(kColSilver), 0);
+    lv_label_set_text(exitLbl, "PRESS KNOB TO EXIT");
+    lv_obj_align(exitLbl, LV_ALIGN_BOTTOM_MID, 0, -30);
+
+    // Group 2: Live OTA Progress / Complete / Failed view (visible when otaState != 0)
+    constexpr uint32_t kColOtaBlue  = 0x00A3FF;
+    constexpr uint32_t kColOtaGreen = 0x00E64D;
+    constexpr uint32_t kColOtaAmber = 0xFFB300;
+
+    fwProgGroup_ = lv_obj_create(fwUpdateLayer_);
+    styleTransparentLayer(fwProgGroup_);
+    lv_obj_add_flag(fwProgGroup_, LV_OBJ_FLAG_HIDDEN);
+
+    fwProgArc_ = lv_arc_create(fwProgGroup_);
+    lv_obj_set_size(fwProgArc_, 346, 346);
+    lv_obj_center(fwProgArc_);
+    lv_arc_set_bg_angles(fwProgArc_, 0, 360);
+    lv_arc_set_rotation(fwProgArc_, 270);
+    lv_arc_set_range(fwProgArc_, 0, 100);
+    lv_arc_set_value(fwProgArc_, 0);
+    lv_obj_remove_style(fwProgArc_, nullptr, LV_PART_KNOB);
+    lv_obj_clear_flag(fwProgArc_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_width(fwProgArc_, 14, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(fwProgArc_, lv_color_hex(0x1C1F26), LV_PART_MAIN);
+    lv_obj_set_style_arc_width(fwProgArc_, 14, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(fwProgArc_, lv_color_hex(kColOtaBlue), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(fwProgArc_, true, LV_PART_INDICATOR);
+
+    // 2a. Updating sub-group (Electric Blue arc + Update icon + 68% + amber warning)
+    fwUpdatingGroup_ = lv_obj_create(fwProgGroup_);
+    styleTransparentLayer(fwUpdatingGroup_);
+
+    lv_obj_t* upBadge = lv_obj_create(fwUpdatingGroup_);
+    lv_obj_remove_style_all(upBadge);
+    lv_obj_set_size(upBadge, 38, 38);
+    lv_obj_set_style_radius(upBadge, 9, 0);
+    lv_obj_set_style_border_width(upBadge, 2, 0);
+    lv_obj_set_style_border_color(upBadge, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_bg_opa(upBadge, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(upBadge, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(upBadge, LV_ALIGN_TOP_MID, 0, 48);
+
+    lv_obj_t* upIcon = lv_label_create(upBadge);
+    lv_obj_set_style_text_font(upIcon, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(upIcon, lv_color_hex(kColOtaBlue), 0);
+    lv_label_set_text(upIcon, LV_SYMBOL_UPLOAD);
+    lv_obj_center(upIcon);
+
+    lv_obj_t* upTitle = lv_label_create(fwUpdatingGroup_);
+    lv_obj_set_style_text_font(upTitle, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(upTitle, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_text_letter_space(upTitle, 1, 0);
+    lv_label_set_text(upTitle, "FIRMWARE UPDATE");
+    lv_obj_align(upTitle, LV_ALIGN_TOP_MID, 0, 94);
+
+    lv_obj_t* upSub = lv_label_create(fwUpdatingGroup_);
+    lv_obj_set_style_text_font(upSub, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(upSub, lv_color_hex(kColOtaBlue), 0);
+    lv_obj_set_style_text_letter_space(upSub, 2, 0);
+    lv_label_set_text(upSub, "UPDATING...");
+    lv_obj_align(upSub, LV_ALIGN_TOP_MID, 0, 120);
+
+    fwProgPctLabel_ = lv_label_create(fwUpdatingGroup_);
+    lv_obj_set_style_text_font(fwProgPctLabel_, &arq_font_sport_112, 0);
+    lv_obj_set_style_text_color(fwProgPctLabel_, lv_color_hex(kColWhite), 0);
+    lv_label_set_text(fwProgPctLabel_, "0%");
+    lv_obj_align(fwProgPctLabel_, LV_ALIGN_TOP_MID, 0, 142);
+
+    // Warning icon flanked by thin blue horizontal rules
+    lv_obj_t* warnLineL = lv_obj_create(fwUpdatingGroup_);
+    lv_obj_remove_style_all(warnLineL);
+    lv_obj_set_size(warnLineL, 62, 2);
+    lv_obj_set_style_bg_color(warnLineL, lv_color_hex(kColOtaBlue), 0);
+    lv_obj_set_style_bg_opa(warnLineL, LV_OPA_COVER, 0);
+    lv_obj_align(warnLineL, LV_ALIGN_TOP_MID, -52, 260);
+
+    lv_obj_t* warnLineR = lv_obj_create(fwUpdatingGroup_);
+    lv_obj_remove_style_all(warnLineR);
+    lv_obj_set_size(warnLineR, 62, 2);
+    lv_obj_set_style_bg_color(warnLineR, lv_color_hex(kColOtaBlue), 0);
+    lv_obj_set_style_bg_opa(warnLineR, LV_OPA_COVER, 0);
+    lv_obj_align(warnLineR, LV_ALIGN_TOP_MID, 52, 260);
+
+    lv_obj_t* warnIco = lv_label_create(fwUpdatingGroup_);
+    lv_obj_set_style_text_font(warnIco, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(warnIco, lv_color_hex(kColOtaAmber), 0);
+    lv_label_set_text(warnIco, LV_SYMBOL_WARNING);
+    lv_obj_align(warnIco, LV_ALIGN_TOP_MID, 0, 248);
+
+    lv_obj_t* warnLbl = lv_label_create(fwUpdatingGroup_);
+    lv_obj_set_style_text_font(warnLbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(warnLbl, lv_color_hex(kColOtaAmber), 0);
+    lv_obj_set_style_text_letter_space(warnLbl, 1, 0);
+    lv_label_set_text(warnLbl, "DO NOT POWER OFF");
+    lv_obj_align(warnLbl, LV_ALIGN_TOP_MID, 0, 276);
+
+    lv_obj_t* warnSub = lv_label_create(fwUpdatingGroup_);
+    lv_obj_set_style_text_font(warnSub, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(warnSub, lv_color_hex(0xD1D5DB), 0);
+    lv_label_set_text(warnSub, "This may take a few minutes.");
+    lv_obj_align(warnSub, LV_ALIGN_TOP_MID, 0, 300);
+
+    // 2b. Complete sub-group (Vibrant Green ring + checkmark badge + blue refresh + Rebooting...)
+    fwCompleteGroup_ = lv_obj_create(fwProgGroup_);
+    styleTransparentLayer(fwCompleteGroup_);
+    lv_obj_add_flag(fwCompleteGroup_, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t* okBadge = lv_obj_create(fwCompleteGroup_);
+    lv_obj_remove_style_all(okBadge);
+    lv_obj_set_size(okBadge, 46, 46);
+    lv_obj_set_style_radius(okBadge, 11, 0);
+    lv_obj_set_style_border_width(okBadge, 2, 0);
+    lv_obj_set_style_border_color(okBadge, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_bg_opa(okBadge, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(okBadge, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(okBadge, LV_ALIGN_TOP_MID, 0, 82);
+
+    lv_obj_t* okIco = lv_label_create(okBadge);
+    lv_obj_set_style_text_font(okIco, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(okIco, lv_color_hex(kColOtaGreen), 0);
+    lv_label_set_text(okIco, LV_SYMBOL_OK);
+    lv_obj_center(okIco);
+
+    lv_obj_t* okTitle = lv_label_create(fwCompleteGroup_);
+    lv_obj_set_style_text_font(okTitle, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(okTitle, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_text_letter_space(okTitle, 1, 0);
+    lv_label_set_text(okTitle, "UPDATE COMPLETE");
+    lv_obj_align(okTitle, LV_ALIGN_TOP_MID, 0, 144);
+
+    lv_obj_t* okSpin = lv_label_create(fwCompleteGroup_);
+    lv_obj_set_style_text_font(okSpin, &lv_font_montserrat_26, 0);
+    lv_obj_set_style_text_color(okSpin, lv_color_hex(kColOtaBlue), 0);
+    lv_label_set_text(okSpin, LV_SYMBOL_REFRESH);
+    lv_obj_align(okSpin, LV_ALIGN_TOP_MID, 0, 188);
+
+    lv_obj_t* okSub = lv_label_create(fwCompleteGroup_);
+    lv_obj_set_style_text_font(okSub, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(okSub, lv_color_hex(kColOtaBlue), 0);
+    lv_obj_set_style_text_letter_space(okSub, 2, 0);
+    lv_label_set_text(okSub, "REBOOTING...");
+    lv_obj_align(okSub, LV_ALIGN_TOP_MID, 0, 228);
+
+    lv_obj_t* okDesc = lv_label_create(fwCompleteGroup_);
+    lv_obj_set_style_text_font(okDesc, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(okDesc, lv_color_hex(0xD1D5DB), 0);
+    lv_obj_set_style_text_align(okDesc, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(okDesc, 4, 0);
+    lv_label_set_text(okDesc, "The device will restart\nin a few seconds.");
+    lv_obj_align(okDesc, LV_ALIGN_TOP_MID, 0, 266);
+
+    // 2c. Failed sub-group (Full Red ring + X badge + error + red rule + two-tone PRESS KNOB TO EXIT)
+    fwFailedGroup_ = lv_obj_create(fwProgGroup_);
+    styleTransparentLayer(fwFailedGroup_);
+    lv_obj_add_flag(fwFailedGroup_, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t* failBadge = lv_obj_create(fwFailedGroup_);
+    lv_obj_remove_style_all(failBadge);
+    lv_obj_set_size(failBadge, 46, 46);
+    lv_obj_set_style_radius(failBadge, 11, 0);
+    lv_obj_set_style_border_width(failBadge, 2, 0);
+    lv_obj_set_style_border_color(failBadge, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_bg_opa(failBadge, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(failBadge, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(failBadge, LV_ALIGN_TOP_MID, 0, 82);
+
+    lv_obj_t* failIco = lv_label_create(failBadge);
+    lv_obj_set_style_text_font(failIco, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(failIco, lv_color_hex(kColRaceRed), 0);
+    lv_label_set_text(failIco, LV_SYMBOL_CLOSE);
+    lv_obj_center(failIco);
+
+    lv_obj_t* failTitle = lv_label_create(fwFailedGroup_);
+    lv_obj_set_style_text_font(failTitle, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(failTitle, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_text_letter_space(failTitle, 1, 0);
+    lv_label_set_text(failTitle, "UPDATE FAILED");
+    lv_obj_align(failTitle, LV_ALIGN_TOP_MID, 0, 144);
+
+    fwFailMsgLabel_ = lv_label_create(fwFailedGroup_);
+    lv_obj_set_style_text_font(fwFailMsgLabel_, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(fwFailMsgLabel_, lv_color_hex(0xE5E7EB), 0);
+    lv_obj_set_width(fwFailMsgLabel_, 270);
+    lv_obj_set_style_text_align(fwFailMsgLabel_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(fwFailMsgLabel_, LV_ALIGN_TOP_MID, 0, 182);
+
+    lv_obj_t* failRule = lv_obj_create(fwFailedGroup_);
+    lv_obj_remove_style_all(failRule);
+    lv_obj_set_size(failRule, 52, 3);
+    lv_obj_set_style_radius(failRule, 2, 0);
+    lv_obj_set_style_bg_color(failRule, lv_color_hex(kColRaceRed), 0);
+    lv_obj_set_style_bg_opa(failRule, LV_OPA_COVER, 0);
+    lv_obj_align(failRule, LV_ALIGN_TOP_MID, 0, 224);
+
+    lv_obj_t* failHint = lv_label_create(fwFailedGroup_);
+    lv_label_set_recolor(failHint, true);
+    lv_obj_set_style_text_font(failHint, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(failHint, lv_color_hex(kColWhite), 0);
+    lv_obj_set_style_text_letter_space(failHint, 1, 0);
+    lv_label_set_text(failHint, "#FF141E PRESS KNOB# TO EXIT");
+    lv_obj_align(failHint, LV_ALIGN_TOP_MID, 0, 248);
+}
+
+void ArqUi::updateFirmwareUpdate(const NetStatusView& net) {
+    const char* payload = (net.qrPayload && net.qrPayload[0] != '\0')
+                              ? net.qrPayload
+                              : "WIFI:T:nopass;S:Arq-Pro-Setup;;";
+    if (lastFwQrPayload_ != payload) {
+        lastFwQrPayload_ = payload;
+        lv_qrcode_update(fwQrWidget_, payload, strlen(payload));
+    }
+
+    const char* errStr = (net.otaError && net.otaError[0] != '\0') ? net.otaError : "Flash failed";
+
+    Fnv1a hash;
+    hash.mix(static_cast<uint32_t>(net.otaState));
+    hash.mix(static_cast<uint32_t>(net.otaPercent));
+    hash.mix(static_cast<uint32_t>(net.portalClients));
+    hash.mixStr(errStr);
+    const uint32_t h = hash.finish();
+    if (h == lastFwUpdateHash_) return;
+    lastFwUpdateHash_ = h;
+
+    if (net.otaState == 0) {
+        // Idle: show QR onboarding
+        lv_obj_clear_flag(fwQrGroup_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(fwProgGroup_, LV_OBJ_FLAG_HIDDEN);
+        if (net.portalClients > 0) {
+            lv_obj_set_style_text_color(fwQrStatusLabel_, lv_color_hex(kColEmerald), 0);
+            lv_label_set_text(fwQrStatusLabel_, LV_SYMBOL_OK "  192.168.4.1");
+        } else {
+            lv_obj_set_style_text_color(fwQrStatusLabel_, lv_color_hex(kColWhite), 0);
+            lv_label_set_text(fwQrStatusLabel_, LV_SYMBOL_WIFI "  Arq-Pro-Setup");
+        }
+        return;
+    }
+
+    constexpr uint32_t kColOtaBlue  = 0x00A3FF;
+    constexpr uint32_t kColOtaGreen = 0x00E64D;
+
+    lv_obj_add_flag(fwQrGroup_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(fwProgGroup_, LV_OBJ_FLAG_HIDDEN);
+
+    if (net.otaState == 1) {
+        lv_obj_set_style_arc_color(fwProgArc_, lv_color_hex(kColOtaBlue), LV_PART_INDICATOR);
+        lv_arc_set_value(fwProgArc_, net.otaPercent);
+        lv_obj_clear_flag(fwUpdatingGroup_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(fwCompleteGroup_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(fwFailedGroup_, LV_OBJ_FLAG_HIDDEN);
+
+        char pctBuf[8];
+        snprintf(pctBuf, sizeof(pctBuf), "%u%%", static_cast<unsigned>(net.otaPercent));
+        lv_label_set_text(fwProgPctLabel_, pctBuf);
+    } else if (net.otaState == 2) {
+        lv_obj_set_style_arc_color(fwProgArc_, lv_color_hex(kColOtaGreen), LV_PART_INDICATOR);
+        lv_arc_set_value(fwProgArc_, 100);
+        lv_obj_add_flag(fwUpdatingGroup_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(fwCompleteGroup_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(fwFailedGroup_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_set_style_arc_color(fwProgArc_, lv_color_hex(kColRaceRed), LV_PART_INDICATOR);
+        lv_arc_set_value(fwProgArc_, 100);
+        lv_obj_add_flag(fwUpdatingGroup_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(fwCompleteGroup_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(fwFailedGroup_, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(fwFailMsgLabel_, errStr);
     }
 }
 

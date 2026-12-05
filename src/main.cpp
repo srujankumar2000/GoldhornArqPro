@@ -1,5 +1,7 @@
 #include <Arduino.h>
+#include <esp_ota_ops.h>
 #include <esp_sleep.h>
+#include <esp_task_wdt.h>
 #include <algorithm>
 #include <cmath>
 #include "app_config.h"
@@ -42,6 +44,9 @@ uint32_t gLastBriStepMs = 0;
 uint32_t gLastNetSyncMs = 0;
 uint32_t gLastThermalCheckMs = 0;
 uint32_t gBootStartMs = 0;
+#if TEST_MODE
+uint8_t gOtaPreviewState = 0;  // 0=off, 1=Updating 68%, 2=Complete, 3=Failed
+#endif
 bool gWifiStarted = false;
 bool gUiDirty = true;
 uint32_t gLoopAccUs = 0;
@@ -172,6 +177,25 @@ void dispatchActions(const goldhorn::PendingActions& act) {
         gUiDirty = true;
         return;
     }
+    if (act.enterFirmwareUpdate) {
+        goldhorn::NetLog::logLine("UI", "Entering Firmware Update QR Portal");
+        goldhorn::NetLog::flushNow();
+        gUi.stopBootAnimation();
+        gNet.stop();
+        gBle.pauseForPortal();
+        gPortal.start(gWifiCreds, goldhorn::PortalMode::FirmwareUpdate);
+        gUiDirty = true;
+        return;
+    }
+    if (act.exitFirmwareUpdate) {
+        goldhorn::NetLog::logLine("UI", "Exiting Firmware Update QR Portal");
+        gPortal.stop();
+        gCtrl.setOtaInProgress(false);
+        gBle.resumeAfterPortal();
+        startGoldhornWifi();
+        gUiDirty = true;
+        return;
+    }
     if (act.sendMasterVol) {
         const bool ok = gNet.sendMasterVolume(act.masterVolToSend);
         goldhorn::NetLog::logf("CMD", "TX setvol %d (%s)", act.masterVolToSend, ok ? "ok" : "offline");
@@ -263,6 +287,16 @@ goldhorn::NetStatusView buildNetView() {
     view.deviceMac = sDeviceMac;
     view.qrPayload = goldhorn::WifiSetupPortal::kQrPayload;
     view.portalClients = gPortal.connectedClients();
+    view.otaState = static_cast<uint8_t>(gPortal.otaStatus().state);
+    view.otaPercent = gPortal.otaStatus().percent;
+    view.otaError = gPortal.otaStatus().error.c_str();
+#if TEST_MODE
+    if (gOtaPreviewState > 0) {
+        view.otaState = gOtaPreviewState;
+        view.otaPercent = (gOtaPreviewState == 1) ? 68 : (gOtaPreviewState == 2 ? 100 : 0);
+        view.otaError = "Not a valid Firmware.";
+    }
+#endif
     view.bleConnected = gBle.isConnected();
     view.blePairing = gBle.isPairing();
     view.bleBonds = gBle.bondedCount();
@@ -270,18 +304,12 @@ goldhorn::NetStatusView buildNetView() {
 }
 
 void printSystemTelemetry() {
-    lv_mem_monitor_t lvMon{};
-    lv_mem_monitor(&lvMon);
     const uint32_t avgUs = gLoopSamples ? (gLoopAccUs / gLoopSamples) : 0;
     const float dieTempC = BoardHal::readChipTempC();
-    Serial.printf("[SYS] Heap free=%u B (min=%u B) | PSRAM free=%u B | LVGL used=%u%% (%u/%u B, frag=%u%%) | Loop avg=%lu us max=%lu us | Temp=%.1f C\n",
+    Serial.printf("[SYS] Heap free=%u B (min=%u B) | PSRAM free=%u B | Loop avg=%lu us max=%lu us | Temp=%.1f C\n",
                   static_cast<unsigned>(ESP.getFreeHeap()),
                   static_cast<unsigned>(ESP.getMinFreeHeap()),
                   static_cast<unsigned>(ESP.getFreePsram()),
-                  static_cast<unsigned>(lvMon.used_pct),
-                  static_cast<unsigned>(lvMon.total_size - lvMon.free_size),
-                  static_cast<unsigned>(lvMon.total_size),
-                  static_cast<unsigned>(lvMon.frag_pct),
                   static_cast<unsigned long>(avgUs),
                   static_cast<unsigned long>(gLoopMaxUs),
                   dieTempC);
@@ -316,6 +344,19 @@ void setup() {
     if (goldhorn::ThermalGuard::isBootOverheated(bootTempC, gThermalSleepActive)) {
         gHal.begin();
         gUi.begin(gHal.display());
+
+    // Mark newly OTA-flashed firmware valid once display + HAL initialized cleanly (prevents bootloader rollback)
+    esp_ota_mark_app_valid_cancel_rollback();
+
+    // Live AMOLED progress + watchdog feed during Phone Wi-Fi OTA uploads
+    gPortal.setOtaProgressCallback([](const goldhorn::OtaStatus& st) {
+        esp_task_wdt_reset();
+        const bool busy = (st.state == goldhorn::OtaUiState::Uploading ||
+                           st.state == goldhorn::OtaUiState::Success);
+        gCtrl.setOtaInProgress(busy);
+        gUi.sync(gCtrl, buildNetView());
+        gUi.refreshNow();
+    });
         triggerThermalShutdown(bootTempC, false);
     }
     gThermalSleepActive = false;
@@ -340,6 +381,19 @@ void setup() {
     }
 
     gUi.begin(gHal.display());
+
+    // Mark newly OTA-flashed firmware valid once display + HAL initialized cleanly (prevents bootloader rollback)
+    esp_ota_mark_app_valid_cancel_rollback();
+
+    // Live AMOLED progress + watchdog feed during Phone Wi-Fi OTA uploads
+    gPortal.setOtaProgressCallback([](const goldhorn::OtaStatus& st) {
+        esp_task_wdt_reset();
+        const bool busy = (st.state == goldhorn::OtaUiState::Uploading ||
+                           st.state == goldhorn::OtaUiState::Success);
+        gCtrl.setOtaInProgress(busy);
+        gUi.sync(gCtrl, buildNetView());
+        gUi.refreshNow();
+    });
 
     gNet.onMpdUpdated([](int masterVol, bool muted) {
         gCtrl.applyRemoteMasterVolume(masterVol, muted, millis());
@@ -401,9 +455,14 @@ void setup() {
     // Play Sonic Reactor intro + pulsing EQ bars until Goldhorn connects (auto-opens QR Setup after 30s or auth failure)
     gUi.startBootAnimation();
     gWifiStarted = false;  // Defer Wi-Fi scan until after the 1.65s intro burst for silky 60fps animation
+
+    // Arm 10s hardware Task Watchdog on loopTask so any unexpected driver stall auto-recovers
+    esp_task_wdt_init(10, true);
+    esp_task_wdt_add(nullptr);
 }
 
 void loop() {
+    esp_task_wdt_reset();
     const uint32_t loopStartUs = micros();
     const uint32_t now = millis();
 
@@ -420,8 +479,28 @@ void loop() {
         else if (c == 'C' || c == 'c') goldhorn::NetLog::clear();
         else if (c == 'M' || c == 'm') printSystemTelemetry();
         else if (c == 'S' || c == 's') gUi.captureScreenshot(Serial);
-        else if (c == 'F' || c == 'f') gUi.runFpsBenchmark(Serial);
+        else if (c == 'F' || c == 'f') {
+            esp_task_wdt_delete(nullptr);
+            gUi.runFpsBenchmark(Serial);
+            esp_task_wdt_add(nullptr);
+        }
         else if (c == 'T' || c == 't') triggerThermalShutdown(88.0f, true);
+#if TEST_MODE
+        else if (c == '1' || c == '2' || c == '3' || c == '0') {
+            gOtaPreviewState = static_cast<uint8_t>(c - '0');
+            if (gOtaPreviewState > 0 && gCtrl.screen() != goldhorn::ScreenId::FirmwareUpdate) {
+                gUi.stopBootAnimation();
+                if (gCtrl.screen() != goldhorn::ScreenId::Settings) gCtrl.onLongPress(now);
+                const int delta = static_cast<int>(goldhorn::SettingsItem::UpdateFirmware) -
+                                  static_cast<int>(gCtrl.focusedSettingsItem());
+                if (delta != 0) gCtrl.onRotaryDelta(delta, now);
+                gCtrl.onShortPress(now);  // Enters FirmwareUpdate without starting SoftAP
+            } else if (gOtaPreviewState == 0 && gCtrl.screen() == goldhorn::ScreenId::FirmwareUpdate) {
+                gCtrl.onShortPress(now);
+            }
+            gUiDirty = true;
+        }
+#endif
     }
 
     // Periodic ESP32-S3 silicon thermal protection check (every 5s)
@@ -456,6 +535,15 @@ void loop() {
 
     if (gPortal.isActive()) {
         gPortal.loop();
+        if (gPortal.isOtaRebootDue(now)) {
+            goldhorn::NetLog::logLine("OTA", "Rebooting into new firmware");
+            goldhorn::NetLog::flushNow();
+            gPortal.stop();
+            Serial.println("[OTA] Rebooting into new firmware...");
+            Serial.flush();
+            delay(80);
+            ESP.restart();
+        }
         if (gPortal.hasSavedCredentials()) {
             gWifiCreds = gPortal.consumeSavedCredentials();
             gStore.saveWifi(gWifiCreds);
@@ -523,48 +611,62 @@ void loop() {
     } else if (btn == ButtonEvent::LongPress) {
         dispatchActions(gCtrl.onLongPress(now));
         gUiDirty = true;
+    } else if (btn == ButtonEvent::HardReset) {
+        goldhorn::NetLog::logf("SYS", "Hard restart triggered (6s knob hold)");
+        goldhorn::NetLog::loop();
+        if (gCtrl.settings().buzzer != goldhorn::BuzzerMode::Off) {
+            gHal.beepDoubleTap();
+        }
+        Serial.flush();
+        delay(120);
+        ESP.restart();
     }
 
     // 3. Capacitive Touch Gestures
-    //    Poll on primary screens, OR on any screen while auto-dimmed (so a single tap anywhere wakes display)
+    //    Poll on any unlocked screen so tapping anywhere restarts the auto-dim / auto-return timer,
+    //    or wakes brightness cleanly when auto-dimmed.
     const bool touchGesturesAllowed = !gUi.isBootAnimating() &&
                                       !gCtrl.isControlsLocked() &&
                                       (gCtrl.screen() == goldhorn::ScreenId::MasterVolume ||
                                        gCtrl.screen() == goldhorn::ScreenId::SubVolume ||
                                        gCtrl.screen() == goldhorn::ScreenId::Player);
-    const bool pollTouch = touchGesturesAllowed || (!gUi.isBootAnimating() && gCtrl.isDimmed());
+    const bool pollTouch = !gUi.isBootAnimating() && (!gCtrl.isControlsLocked() || gCtrl.isDimmed());
     if (pollTouch) {
         const TouchState ts = gHal.pollTouch();
         if (ts.gesture == TouchGesture::Tap && gCtrl.onWakeTap(now)) {
             // Single tap on any dimmed screen wakes brightness cleanly without triggering underlying buttons
             gUiDirty = true;
-        } else if (touchGesturesAllowed) {
-            if (ts.gesture == TouchGesture::DoubleTap) {
-                dispatchActions(gCtrl.onDoubleTap(now));
-                gUiDirty = true;
-            } else if (ts.gesture == TouchGesture::SwipeDown) {
-                dispatchActions(gCtrl.onSwipeDown(now));
-                gUiDirty = true;
-            } else if (ts.gesture == TouchGesture::SwipeLeft) {
-                dispatchActions(gCtrl.onSwipeLeft(now));
-                gUiDirty = true;
-            } else if (ts.gesture == TouchGesture::SwipeRight) {
-                dispatchActions(gCtrl.onSwipeRight(now));
-                gUiDirty = true;
-            } else if (ts.gesture == TouchGesture::Tap) {
-                const auto hit = gUi.hitTestTap(ts.x, ts.y, gCtrl);
-                if (hit.action == goldhorn::UiTapAction::OpenSettings) {
-                    dispatchActions(gCtrl.onSettingsIconTap(now));
+        } else if (ts.gesture != TouchGesture::None) {
+            // Any tap/swipe restarts the auto-dim & auto-return idle timers
+            gCtrl.resetIdleTimer(now);
+            if (touchGesturesAllowed) {
+                if (ts.gesture == TouchGesture::DoubleTap) {
+                    dispatchActions(gCtrl.onDoubleTap(now));
                     gUiDirty = true;
-                } else if (hit.action == goldhorn::UiTapAction::MediaPlayPause) {
-                    dispatchActions(gCtrl.onMediaPlayPause(now));
+                } else if (ts.gesture == TouchGesture::SwipeDown) {
+                    dispatchActions(gCtrl.onSwipeDown(now));
                     gUiDirty = true;
-                } else if (hit.action == goldhorn::UiTapAction::MediaNext) {
-                    dispatchActions(gCtrl.onMediaNext(now));
+                } else if (ts.gesture == TouchGesture::SwipeLeft) {
+                    dispatchActions(gCtrl.onSwipeLeft(now));
                     gUiDirty = true;
-                } else if (hit.action == goldhorn::UiTapAction::MediaPrev) {
-                    dispatchActions(gCtrl.onMediaPrev(now));
+                } else if (ts.gesture == TouchGesture::SwipeRight) {
+                    dispatchActions(gCtrl.onSwipeRight(now));
                     gUiDirty = true;
+                } else if (ts.gesture == TouchGesture::Tap) {
+                    const auto hit = gUi.hitTestTap(ts.x, ts.y, gCtrl);
+                    if (hit.action == goldhorn::UiTapAction::OpenSettings) {
+                        dispatchActions(gCtrl.onSettingsIconTap(now));
+                        gUiDirty = true;
+                    } else if (hit.action == goldhorn::UiTapAction::MediaPlayPause) {
+                        dispatchActions(gCtrl.onMediaPlayPause(now));
+                        gUiDirty = true;
+                    } else if (hit.action == goldhorn::UiTapAction::MediaNext) {
+                        dispatchActions(gCtrl.onMediaNext(now));
+                        gUiDirty = true;
+                    } else if (hit.action == goldhorn::UiTapAction::MediaPrev) {
+                        dispatchActions(gCtrl.onMediaPrev(now));
+                        gUiDirty = true;
+                    }
                 }
             }
         }
@@ -612,7 +714,7 @@ void loop() {
 
     // 7. Pump Sonic Reactor boot animation, then drive 60fps LVGL UI
 #if TEST_MODE
-    const bool bootReady = static_cast<uint32_t>(now - gBootStartMs) >= 6200;
+    const bool bootReady = static_cast<uint32_t>(now - gBootStartMs) >= 7200;
 #else
     const bool bootReady = (gCtrl.linkPhase() == goldhorn::LinkPhase::Connected);
 #endif

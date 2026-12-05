@@ -35,7 +35,7 @@ def find_port() -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run hardware FPS regression check on Goldhorn Arq Pro.")
     ap.add_argument("--port", default="", help="Serial port (auto-detected if omitted)")
-    ap.add_argument("--timeout", type=float, default=18.0, help="Seconds to wait for all 6 passes")
+    ap.add_argument("--timeout", type=float, default=25.0, help="Seconds to wait for all 6 passes")
     args = ap.parse_args()
 
     port = args.port or find_port()

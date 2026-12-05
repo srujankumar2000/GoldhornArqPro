@@ -126,23 +126,23 @@ inline lv_obj_t* createCircleNavBtn(lv_obj_t* parent, const char* icon, const ch
 
 inline void styleNavPill(lv_obj_t* btn, lv_obj_t* lbl, bool focused) {
     if (focused) {
-        styleCardFocusCrimson(btn, LV_RADIUS_CIRCLE);
+        styleCardFocusCrimson(btn, 22);
         if (lbl) lv_obj_set_style_text_color(lbl, lv_color_hex(kColWhite), 0);
     } else {
-        styleCardIdle(btn, LV_RADIUS_CIRCLE);
+        styleCardIdle(btn, 22);
         lv_obj_set_style_border_color(btn, lv_color_hex(0x3A404E), 0);
         if (lbl) lv_obj_set_style_text_color(lbl, lv_color_hex(kColSilver), 0);
     }
 }
 
-inline lv_obj_t* createScrollbarThumb(lv_obj_t* parent, lv_coord_t yOff) {
+inline lv_obj_t* createScrollbarThumb(lv_obj_t* parent, lv_coord_t yOff, lv_coord_t xOff = -22) {
     lv_obj_t* track = lv_obj_create(parent);
     lv_obj_remove_style_all(track);
     lv_obj_set_size(track, 5, kScrollTrackH);
     lv_obj_set_style_radius(track, 3, 0);
     lv_obj_set_style_bg_color(track, lv_color_hex(kColScrollTrack), 0);
     lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
-    lv_obj_align(track, LV_ALIGN_RIGHT_MID, -22, yOff);
+    lv_obj_align(track, LV_ALIGN_RIGHT_MID, xOff, yOff);
 
     lv_obj_t* thumb = lv_obj_create(track);
     lv_obj_remove_style_all(thumb);

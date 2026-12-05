@@ -208,7 +208,26 @@ releases/v2026.2.0/
 | Phase | Scope | Verification Gate |
 |-------|-------|-------------------|
 | **Phase 1 — Brand Architecture** | Create `include/version.h`, `brands/personal/`, Tier-1 config/theme/assets, Tier-2 override hooks, and `[env:base]` / `[env:personal]` / `[env:personal-bench]` in `platformio.ini`. | `pio test -e native`, `optimize_assets.py --check`, `pio run -e personal`, identical visuals on hardware. |
-| **Phase 2 — Phone Wi-Fi OTA** | Basic `/update` portal + live AMOLED progress + dual-slot rollback (**Done**). **TODO:** Add cryptographic software OTA signing (Ed25519/ECDSA P-256 trailer verified against embedded public key) + `BRAND_ID` validation before `Update.end(true)`. | End-to-end phone OTA upload + tampered/wrong-brand rejection test. |
-| **Phase 3 — Release Pipeline** | Add `PROD_BUILD` flag (disables dev serial commands) + `tools/release.py` generating signed `*-ota.bin`, merged `*-factory.bin`, and `sha256.txt`. | Clean build of both `personal` and sample vendor artifacts. |
+| **Phase 2 — Phone Wi-Fi OTA** | Basic `/update` portal + live AMOLED progress + dual-slot rollback (**Done**). **TODO:** Add pre-encrypted + cryptographically signed OTA `.bin` format (AES-256 + ECDSA/Ed25519 + `BRAND_ID` verified via `mbedtls` on device before `Update.end(true)`). | End-to-end encrypted OTA upload + tampered/wrong-brand rejection test. |
+| **Phase 3 — Release Pipeline** | Add `PROD_BUILD=1` flag (disables dev serial commands, strips symbols `-s`, `CORE_DEBUG_LEVEL=0`) + `tools/release.py` generating encrypted/signed `*-ota.bin`, merged `*-factory.bin`, and `sha256.txt`. | Clean build of both `personal` and sample vendor artifacts. |
 | **Phase 4 — Onboard New Vendor** | Add `brands/<vendor>/` with vendor boot animation, palette, logos, About screen, and any Tier-2 custom screen layouts. | Bench FPS check + screenshot review + car DSP verification. |
-| **Phase 5 — Commercial Hardening** *(pre-retail)* | Apache-2.0 QSPI DMA driver (**Done**). **TODO:** Add ESP-IDF Secure Boot v2 + Flash Encryption eFuse workflow for shipping units. | FPS parity + verified signed-only OTA boot. |
+| **Phase 5 — Commercial Hardening** *(pre-retail)* | Apache-2.0 QSPI DMA driver (**Done**). **TODO:** ESP-IDF Secure Boot v2 + Flash Encryption (Release Mode) + eFuse lockout (`DIS_DOWNLOAD_MODE`, `DIS_USB_JTAG`, `DIS_PAD_JTAG`, `DIS_DIRECT_BOOT`) for shipping units. | Verified signed-only boot, encrypted flash dump, and locked USB/JTAG. |
+
+---
+
+## 8. Security, Anti-Tamper & Anti-Reverse-Engineering TODO
+
+- [ ] **Pre-Encrypted + Signed Wi-Fi OTA (Software Layer — Dev & Prod):**
+  - Generate local self-owned ECDSA P-256 / Ed25519 signing keypair + AES-256 encryption key (\$0, no paid cert needed; private keys kept offline, never committed).
+  - Encrypt & sign distributed `.bin` files in `tools/release.py` so customer-downloaded firmware files are opaque ciphertext (cannot be inspected in Ghidra/IDA/`strings`).
+  - Decrypt chunks on the fly in RAM inside `/update` using ESP32-S3 `mbedtls`, verify signature + `BRAND_ID`, and reject invalid/tampered/wrong-brand uploads with `UPDATE FAILED`.
+- [ ] **Production Build Hardening (`PROD_BUILD=1`):**
+  - Compile out all USB serial dev commands (`L`, `C`, `M`, `S`, `F`, `T`, `1–3`).
+  - Set `CORE_DEBUG_LEVEL=0` and strip debug symbols (`-s`).
+- [ ] **Hardware Secure Boot v2 (Shipping Units Only — Irreversible eFuses):**
+  - Build custom ESP-IDF bootloader with `CONFIG_SECURE_BOOT_V2_ENABLED` and burn public-key SHA-256 digest into ESP32-S3 eFuses so hardware ROM rejects any unsigned firmware.
+- [ ] **Hardware Flash Encryption — Release Mode (Shipping Units Only — Irreversible eFuses):**
+  - Enable `CONFIG_SECURE_FLASH_ENC_ENABLED` (AES-256-XTS per-chip hardware key in read-protected eFuses) so physical flash chip dumps yield only random ciphertext.
+- [ ] **Hardware Anti-Format / Anti-Dump Lockout (Shipping Units Only — Irreversible eFuses):**
+  - Burn `DIS_DOWNLOAD_MODE`, `DIS_USB_JTAG`, `DIS_PAD_JTAG`, and `DIS_DIRECT_BOOT` eFuses so nobody can format, reflash, or dump memory over USB-C (`esptool`/JTAG).
+  - Keep dedicated unlocked dev boards for testing every OTA release before signing & shipping (protected in-field by dual-slot automatic rollback).
